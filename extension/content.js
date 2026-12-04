@@ -341,7 +341,12 @@
   };
   const netNotify = () => net.listeners.forEach((f) => f());
   const serverBusy = (s) => Date.now() < s.until;
-  const retryInSeconds = () => Math.max(0, Math.ceil((Math.min(...net.servers.map((s) => s.until)) - Date.now()) / 1000));
+  // Only servers actually on cooldown count — a server that answered fine has
+  // until 0, which would otherwise drag the wait down to 0.
+  const retryInSeconds = () => {
+    const untils = net.servers.map((s) => s.until).filter((u) => u > Date.now());
+    return untils.length ? Math.max(0, Math.ceil((Math.min(...untils) - Date.now()) / 1000)) : 0;
+  };
 
   function busyError() {
     const e = new Error("A lot of traffic right now, please try again in a bit.");
@@ -372,29 +377,36 @@
   async function requestFromServers(kind, u, limit, before) {
     const order = [...net.servers];
     if (net.preferred) order.sort((a, b) => (a.n === net.preferred ? -1 : 0) - (b.n === net.preferred ? -1 : 0));
-    let emptyFirstPage = null;
+    let emptyFirstPage = null, failed = false;
     for (const s of order) {
-      if (serverBusy(s)) continue;
+      if (serverBusy(s)) { failed = true; continue; }
       const t0 = Date.now(), ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
       try {
         const res = await fetch(s.url(kind, u, limit, before), { headers: { Accept: "application/json" }, signal: ctl.signal });
-        if (!res.ok) { markFailure(s, res); netNotify(); continue; }
+        if (!res.ok) { failed = true; markFailure(s, res); netNotify(); continue; }
         const got = (await res.json()).data || [];
         s.state = "ok"; s.fails = 0; s.until = 0; s.ms = Date.now() - t0;
         // The archives have different coverage: one can answer 200 with an empty list for a
         // user the other has plenty of. An empty *first* page is suspicious, so try the other.
         if (!got.length && !before && s !== order[order.length - 1]) { emptyFirstPage = got; netNotify(); continue; }
+        // An empty first page is only trustworthy when every server answered cleanly.
+        // If any server failed on this pass, the data may live on that server — keep
+        // the empty page aside and let the caller retry instead of showing "none".
+        if (!got.length && !before && failed) { emptyFirstPage = got; break; }
         net.active = s.n; net.source = s.n; net.failedOver = s.n !== order[0].n;
         netNotify();
         return got;
       } catch (e) {
-        markFailure(s, null); netNotify();
+        failed = true; markFailure(s, null); netNotify();
       } finally {
         clearTimeout(timer);
       }
     }
-    if (emptyFirstPage) return emptyFirstPage;
+    if (emptyFirstPage) {
+      if (failed) throw busyError();
+      return emptyFirstPage;
+    }
     throw busyError();
   }
 
@@ -1225,10 +1237,13 @@
       if (el) el.insertAdjacentHTML("beforeend", `<div class="rpu-skel-wrap">${skeletonHtml()}</div>`);
     }
 
+    // Keep trying until it loads: no cap on attempts. The wait comes from the
+    // servers' own cooldowns (10s / 30s / 60s, or the reset header), so the loop
+    // paces itself instead of hammering them. Closing the panel clears the timer.
     function scheduleRetry(tab, err) {
       const st = state[tab];
       clearTimeout(st.retryTimer);
-      if (!err.friendly || st.retries >= 3) { st.retryAt = 0; return; }
+      if (!err.friendly) { st.retryAt = 0; return; }
       const wait = Math.max(5, err.retryIn || 10) * 1000;
       st.retryAt = Date.now() + wait;
       st.retryTimer = setTimeout(() => { st.retries++; retryStep(tab, false); }, wait);
@@ -1294,7 +1309,16 @@
       }
       const st = state[tab];
       if (st.loaded) { st.page = 0; renderItems(); return; }
-      if (st.error) { hideLoading(); renderStepError(tab, st.error); return; }
+      if (st.error) {
+        hideLoading();
+        // The panel was closed while a retry was pending, so the timer is gone but
+        // the error is still here — start the loop again instead of leaving a dead
+        // "try again in a bit" card. A live countdown (retryAt in the future) is
+        // left alone.
+        if (st.error.friendly && st.retryAt <= Date.now()) scheduleRetry(tab, st.error);
+        renderStepError(tab, st.error);
+        return;
+      }
       showStepLoading(tab);
       ensureData(tab); // no-op if already running
     }
@@ -1409,7 +1433,14 @@
       // elements are re-rendered as the state changes).
       panelEl.addEventListener("click", (e) => {
         const srv = e.target.closest("[data-server]");
-        if (srv) { net.preferred = Number(srv.dataset.server); refreshChrome(); return; }
+        if (srv) {
+          net.preferred = Number(srv.dataset.server);
+          // Picking a server while a step is stuck should actually try it — before
+          // this only moved the highlight and the error card sat there.
+          const stuck = [["posts", state.posts], ["comments", state.comments]].find(([, st]) => st.error);
+          if (stuck) retryStep(stuck[0], true);
+          refreshChrome(); return;
+        }
         const act = e.target.closest("[data-act]");
         if (act) {
           const stuck = [["posts", state.posts], ["comments", state.comments]].find(([, st]) => st.error);
