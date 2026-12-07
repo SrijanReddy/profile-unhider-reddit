@@ -1,0 +1,23 @@
+# Lint gate (https://lint.to) for every pull request that touches the extension.
+# Uses oxlint through Lint, configured in .lintrc.yaml at the repo root.
+name: lint
+
+on:
+  pull_request:
+    paths: ["extension/**", ".lintrc.yaml"]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Lint and oxlint
+        run: npm install --global lint@1.2.2 oxlint@1.97.0
+      - name: Lint gate
+        run: lint ci --format text extension/
