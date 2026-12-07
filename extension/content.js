@@ -996,6 +996,10 @@
     const getEl = (id) => (panelEl && panelEl.querySelector("#" + id)) || triggerWrap.querySelector("#" + id);
 
     liveInstance = {
+      username,
+      // [Trello #20] Lets the keep-alive below reopen the panel after Reddit
+      // re-renders the page and throws our box away.
+      isOpen: () => panelOpen,
       destroy() {
         destroyed = true;
         clearInterval(ticker); ticker = null;
@@ -1192,7 +1196,9 @@
 
     function refreshChrome() {
       if (!panelEl) return;
-      if (!panelEl.isConnected) { closePanel(); return; } // Reddit removed our panel: stop ticking
+      // Reddit removed our panel: stop ticking. [Trello #20] The keep-alive at the
+      // bottom of this file then puts the box (and the open panel) back.
+      if (!panelEl.isConnected) { closePanel(); return; }
       renderTabs(); renderServers(); renderNotice(); renderFooter(); updateCountdowns();
     }
 
@@ -1501,8 +1507,41 @@
     if (injected) clearInterval(timer);
   }, 800);
 
+  /* [Trello #20] "The panel showed nothing."
+     The redesign hydrates and re-renders the profile feed after load. When that
+     happens Reddit can replace the subtree we inserted into: the Reveal box and the
+     open panel vanish (refreshChrome() then quietly closes the panel), and Reddit's
+     "hidden" notice comes back. Before this fix nothing re-injected until the URL
+     changed, so the user was left with an empty profile and no panel.
+     Now, on the same profile, if our box is gone and the hidden notice is back, we
+     inject again. The posts and comments already loaded are reused (loadedData), so
+     this costs no new requests, and if the panel was open it is reopened.
+     Related: GitHub PR #52 fixes the other "empty panel" cause, where an empty
+     first page was trusted while the other archive had failed. */
+  let keepAliveQueued = false;
+  function keepAlive() {
+    keepAliveQueued = false;
+    if (!window.__rpuInjected || !liveInstance) return;
+    if (document.getElementById("rpu-trigger-wrap")) return;      // still there
+    const username = getUsername();
+    if (!username || username !== liveInstance.username) return;  // different page
+    if (!isProfileHidden()) return;                               // notice not back yet
+    const wasOpen = liveInstance.isOpen();
+    inject(username);
+    if (wasOpen) {
+      const btn = document.getElementById("rpu-reveal-btn");
+      if (btn) btn.click();
+    }
+  }
+
   let lastPath = location.pathname;
   new MutationObserver(() => {
+    // [Trello #20] Cheap check first (one getElementById); the real work is
+    // batched to at most once per animation frame.
+    if (!keepAliveQueued && window.__rpuInjected && location.pathname === lastPath && !document.getElementById("rpu-trigger-wrap")) {
+      keepAliveQueued = true;
+      requestAnimationFrame(keepAlive);
+    }
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
       injected = false;
