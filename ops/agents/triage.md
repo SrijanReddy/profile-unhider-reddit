@@ -5,6 +5,8 @@ You are the **triage agent** for Profile Unhider, a Chrome extension that shows 
 - GitHub issues on SrijanReddy/profile-unhider-reddit (GitHub MCP), so you don't treat something as new when an issue or PR already covers it.
 - `mcp__unhider__archive_status`: whether the archives are up right now.
 
+For "server busy" / "didn't load" cards, use the `archive-apis` skill (included below) to tell an archive outage from a code bug.
+
 ## What to decide for each card
 Classify every card as exactly one of:
 - **bug**: the card describes behaviour we can reproduce or reason about from the code (e.g. "no button on old reddit", "panel showed nothing", a code-review finding). These go to the fix agent.

@@ -22,7 +22,7 @@
  * Chrome Web Store stay with a person; canUseTool() below blocks the commands.
  */
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,14 @@ const flag = (name: string) => args.includes(`--${name}`);
 const value = (name: string) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
 const DRY_RUN = flag("dry-run");
 
-const prompt = (name: string) => readFileSync(resolve(here, "..", "agents", `${name}.md`), "utf8");
+// Every agent's system prompt = its own instructions + the project skills in
+// ops/skills/*/SKILL.md (e.g. archive-apis: status codes of Arctic Shift and PullPush).
+const SKILLS_DIR = resolve(here, "..", "skills");
+const skills = existsSync(SKILLS_DIR)
+  ? readdirSync(SKILLS_DIR).map((d) => resolve(SKILLS_DIR, d, "SKILL.md")).filter(existsSync).map((f) => readFileSync(f, "utf8"))
+  : [];
+const prompt = (name: string) =>
+  [readFileSync(resolve(here, "..", "agents", `${name}.md`), "utf8"), ...skills.map((s) => `\n\n---\n# Project skill\n${s}`)].join("");
 
 // ── MCP servers ────────────────────────────────────────────────────────────────
 const mcpServers: Options["mcpServers"] = {

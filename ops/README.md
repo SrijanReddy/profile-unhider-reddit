@@ -15,6 +15,7 @@ FormSubmit ─▶ Trello "Bugs(input queue)" ─▶ triage agent ─▶ fix agen
 | GitHub MCP server | remote, `api.githubcopilot.com/mcp/` | Issues and PRs, so triage doesn't duplicate existing work. |
 | Agent instructions | `agents/triage.md`, `agents/fixer.md`, `agents/reviewer.md` | What each agent does and must not do. Edit these to change behaviour. |
 | Lint gate | `../.lintrc.yaml`, `../.github/workflows/lint.yml` | [Lint](https://lint.to) with oxlint on `extension/`. The fix agent must pass it before committing, the orchestrator re-runs it on every branch, and CI runs it on every PR. |
+| Skills | `skills/*/SKILL.md` | Project knowledge added to every agent's prompt. `archive-apis`: status codes, error bodies and rate limits of Arctic Shift and PullPush. |
 | Scheduled run | `../.github/workflows/agents.yml` | Daily triage digest; fixes only when you start them by hand. |
 
 ## Conventions the agents follow
