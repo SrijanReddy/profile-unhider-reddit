@@ -108,4 +108,7 @@ function deepObserve(root) {
 
 // Hover cards are a feature of the redesign (shreddit web components). Old Reddit
 // has none, and its pages can't fetch www.reddit.com cross-origin anyway.
-if (location.hostname !== 'old.reddit.com') deepObserve(document.body);
+// [Trello #14] Also skip the old layout served on www.reddit.com to people who set
+// "Use old Reddit as my default": it has no <shreddit-app> and no hover cards.
+const isOldLayout = location.hostname === 'old.reddit.com' || !document.querySelector('shreddit-app');
+if (!isOldLayout) deepObserve(document.body);
