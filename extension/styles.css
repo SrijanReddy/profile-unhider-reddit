@@ -343,6 +343,25 @@ html[data-rpu-theme="dark"] #rpu-panel .rpu-pagination { border-color: #343536; 
 html[data-rpu-theme="dark"] #rpu-panel .rpu-page-btn { border-color: #343536; color: #d7dadc; }
 html[data-rpu-theme="dark"] #rpu-panel .rpu-page-btn:hover:not(:disabled) { background: #272729; border-color: #818384; }
 
+/* [Trello #33] "Load older" under the list */
+#rpu-panel .rpu-load-older-wrap {
+  padding: 10px 16px; border-top: 1px solid #edeff1;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px;
+}
+#rpu-panel .rpu-load-older-wrap[hidden] { display: none; }
+#rpu-panel .rpu-load-older {
+  min-height: 32px; padding: 0 14px; border-radius: 16px;
+  border: 1px solid #ff4500; background: transparent; color: #ff4500;
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+#rpu-panel .rpu-load-older:hover:not(:disabled) { background: rgba(255, 69, 0, 0.08); }
+#rpu-panel .rpu-load-older:disabled { opacity: 0.5; cursor: progress; }
+#rpu-panel .rpu-load-older-note { font-size: 12px; color: #878a8c; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-rpu-theme="light"]) #rpu-panel .rpu-load-older-wrap { border-color: #343536; }
+}
+html[data-rpu-theme="dark"] #rpu-panel .rpu-load-older-wrap { border-color: #343536; }
+
 /* ── Disclaimer ── */
 #rpu-disclaimer {
   padding: 0 16px 12px;
