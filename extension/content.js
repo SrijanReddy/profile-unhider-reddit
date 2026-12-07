@@ -71,6 +71,38 @@
   }
 
   /* ── detection ── */
+
+  /* [Trello #58] Where to look for Reddit's "profile hidden" notice.
+     Before this fix both detectors searched document.body.innerText, i.e. every word
+     on the page. On a PUBLIC profile, a post title or comment that happened to say
+     "profile is hidden" (or, on old Reddit, "there doesn't seem to be anything here")
+     made the extension treat the profile as hidden and hide part of the real page.
+     Reddit's notice is a short leaf element in the page chrome, never inside a post
+     or comment, so we now only read short leaf elements outside user content.
+     Reading textContent of a few elements is also cheaper than innerText of the
+     whole page, which forced a layout every 800 ms while polling. */
+  const USER_CONTENT = [
+    // Deliberately not "article": Reddit may wrap page sections in <article> too,
+    // and we must not skip the real notice.
+    "shreddit-post", "shreddit-comment", "shreddit-profile-comment",
+    ".thing", ".usertext-body", ".md",      // old Reddit posts, comments, markdown
+    "#rpu-panel", "#rpu-trigger-wrap",      // our own UI
+  ].join(",");
+  const NOTICE_MAX_CHARS = 300; // the real notices are one short sentence
+
+  function pageHasNotice(phrases, root) {
+    const els = (root || document.body).querySelectorAll("div, p, span, h1, h2, h3, li");
+    for (const el of els) {
+      if (el.childElementCount !== 0) continue;           // leaf elements only
+      const text = (el.textContent || "").toLowerCase();
+      if (!text || text.length > NOTICE_MAX_CHARS) continue;
+      if (!phrases.some((p) => text.includes(p))) continue;
+      if (el.closest(USER_CONTENT)) continue;             // a user wrote this: ignore
+      return true;
+    }
+    return false;
+  }
+
   // Old Reddit never says "hidden" — a hidden profile just renders an empty overview
   // ("there doesn't seem to be anything here") while the sidebar still shows karma.
   // That same notice is legitimate on a /comments or /submitted tab of a public user
@@ -78,8 +110,8 @@
   // when karma proves the account has activity (same heuristic as the hover badges).
   function isOldRedditProfileHidden() {
     if (!/^\/(user|u)\/[^/]+\/?(overview\/?)?$/i.test(location.pathname)) return false;
-    const text = (document.body.innerText || "").toLowerCase();
-    if (!text.includes("there doesn't seem to be anything here") && !document.getElementById("noresults")) return false;
+    // [Trello #58] Was: (document.body.innerText).includes(...). See pageHasNotice().
+    if (!document.getElementById("noresults") && !pageHasNotice(["there doesn't seem to be anything here"])) return false;
     const num = (sel) => {
       const el = document.querySelector(sel);
       return el ? parseInt(el.textContent.replace(/[^0-9]/g, ""), 10) || 0 : 0;
@@ -89,7 +121,7 @@
 
   function isProfileHidden() {
     if (IS_OLD_REDDIT) return isOldRedditProfileHidden();
-    const text = (document.body.innerText || "").toLowerCase();
+    // [Trello #58] Was: a search of document.body.innerText. See pageHasNotice().
     const phrases = [
       "likes to keep their posts hidden",
       "profile is hidden",
@@ -97,14 +129,13 @@
       "user has set their profile to private",
       "hidden by the user",
     ];
-    for (const p of phrases) { if (text.includes(p)) return true; }
-    return false;
+    return pageHasNotice(phrases);
   }
 
   function findHiddenMessageEl() {
     if (IS_OLD_REDDIT) return findHiddenMessageElOld();
     const msgEl = Array.from(document.querySelectorAll("div")).find(
-      (e) => e.childElementCount === 0 && e.textContent.includes("likes to keep their posts hidden")
+      (e) => e.childElementCount === 0 && e.textContent.includes("likes to keep their posts hidden") && !e.closest(USER_CONTENT)
     );
     if (msgEl) {
       let el = msgEl;
@@ -130,7 +161,7 @@
     const container = document.querySelector('div.content[role="main"]') || document.querySelector("div.content") || document.body;
     const phrases = ["there doesn't seem to be anything here", "likes to keep their posts hidden", "profile is hidden", "set their profile to private", "hidden by the user"];
     const msgEl = document.getElementById("noresults") || Array.from(container.querySelectorAll("div, p, span, h1, h2, h3, li")).find(
-      (e) => e.childElementCount === 0 && phrases.some((p) => e.textContent.toLowerCase().includes(p))
+      (e) => e.childElementCount === 0 && phrases.some((p) => e.textContent.toLowerCase().includes(p)) && !e.closest(USER_CONTENT) // [Trello #58]
     );
     if (msgEl) {
       let el = msgEl;
