@@ -481,7 +481,9 @@
       if (pages === 1 && onFirstPage) onFirstPage(all);
       else if (pages > 1 && onLaterPage) onLaterPage(all);
     } while (after && pages < MAX_PAGES);
-    return all;
+    // [Trello #33] Also hand back the cursor for the next (older) page, so the
+    // panel's "Load older" button can continue from here. Was: return all;
+    return { items: all, after };
   }
 
   /* ── insights: subreddit activity scan ── */
@@ -819,7 +821,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input type="text" class="rpu-insight-search" id="rpu-insight-search" placeholder="Search subreddit…" autocomplete="off" />
       </div>` : ""}
-      <p class="rpu-insight-note">Based on the latest 100 posts and latest 100 comments.</p>
+      <p class="rpu-insight-note">Based on the latest ${data.totalPosts} posts and latest ${data.totalComments} comments loaded. Use "Load older" on the Posts or Comments tab to include more.</p>
       <div class="rpu-insight-list" id="rpu-insight-list">${renderInsightRows(entries, maxTotal, "")}</div>`;
   }
 
@@ -896,6 +898,11 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
       </div>
+      <!-- [Trello #33] Shown under the list when the archive has older items. -->
+      <div class="rpu-load-older-wrap" id="rpu-load-older-wrap" hidden>
+        <button class="rpu-load-older" id="rpu-load-older">Load older</button>
+        <span class="rpu-load-older-note" id="rpu-load-older-note"></span>
+      </div>
       <div class="rpu-footer" id="rpu-footer"></div>`;
     return panel;
   }
@@ -906,7 +913,9 @@
   // is still alive, so exactly one copy may be live at a time, and data already loaded
   // for the same user is kept so the fresh copy has nothing to refetch.
   let liveInstance = null;
-  const loadedData = { user: null, posts: null, comments: null };
+  // [Trello #33] postsAfter / commentsAfter keep the "older page" cursor with the
+  // data, so a re-injected copy can still load older items without refetching.
+  const loadedData = { user: null, posts: null, comments: null, postsAfter: null, commentsAfter: null };
 
   function inject(username) {
     if (document.getElementById("rpu-trigger-wrap")) return;
@@ -975,9 +984,15 @@
     let panelEl = null;
     let panelOpen = false;
     const PAGE_SIZE = 25;
-    const INSIGHT_COMMENT_LIMIT = 100;
-    const step = (items) => ({ items: items || [], loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
-    const kept = loadedData.user === username ? loadedData : { posts: null, comments: null };
+    // [Trello #33] "It didn't show all of their posts that I knew about."
+    // By design the panel loads only the latest 100 posts and 100 comments (one
+    // archive request each, see MAX_PAGES in fetchAllItems). Nothing told the user
+    // that, and there was no way to go further back. Each tab now keeps the archive's
+    // cursor (after) and offers a "Load older" button that fetches the next 100 on
+    // request, one request per click, so the archives' rate limits are respected.
+    // Insights uses everything loaded (the old INSIGHT_COMMENT_LIMIT of 100 is gone).
+    const step = (items, after) => ({ items: items || [], after: after || null, loadingOlder: false, loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
+    const kept = loadedData.user === username ? loadedData : { posts: null, comments: null, postsAfter: null, commentsAfter: null };
     const state = {
       activeTab: "posts",
       sort: "new",
@@ -985,8 +1000,8 @@
       heatMetric: "all",
       flagOnly: false,
       nsfwOnly: false,
-      posts: step(kept.posts),
-      comments: step(kept.comments),
+      posts: step(kept.posts, kept.postsAfter),
+      comments: step(kept.comments, kept.commentsAfter),
       insights: { loaded: false, loading: false, data: null },
     };
     let ticker = null;
@@ -1102,6 +1117,53 @@
         content.insertAdjacentHTML("beforeend", html);
       }
       updatePagination(tab, totalPages);
+      updateLoadOlder(tab);
+    }
+
+    // [Trello #33] Show "Load older" only while the archive has more for this tab.
+    function updateLoadOlder(tab) {
+      const wrap = getEl("rpu-load-older-wrap");
+      if (!wrap) return;
+      const st = state[tab];
+      if (!st || tab === "insights" || !st.loaded || !st.after) { wrap.hidden = true; return; }
+      wrap.hidden = false;
+      const btn = getEl("rpu-load-older");
+      btn.disabled = st.loadingOlder;
+      if (!st.loadingOlder) btn.textContent = `Load older ${tab} (next 100)`;
+      getEl("rpu-load-older-note").textContent = `Showing the latest ${st.items.length} ${tab}.`;
+    }
+
+    async function loadOlder(tab) {
+      const st = state[tab];
+      if (!st.after || st.loadingOlder) return;
+      st.loadingOlder = true;
+      getEl("rpu-load-older").textContent = "Loading…";
+      updateLoadOlder(tab);
+      try {
+        const result = tab === "posts"
+          ? await fetchPosts(username, st.after, "new", "all", 100)
+          : await fetchComments(username, st.after, "new", "all", 100);
+        if (destroyed) return;
+        // The archives page by timestamp, so an item sitting exactly on the page
+        // boundary can come back twice: skip ids we already have.
+        const seen = new Set(st.items.map((i) => i.id));
+        const fresh = result.items.filter((i) => !seen.has(i.id));
+        st.items = st.items.concat(fresh);
+        st.after = result.after;
+        loadedData.user = username; loadedData[tab] = st.items; loadedData[tab + "After"] = st.after;
+        if (tab === "posts") trackPosts(fresh.length);
+        // Rebuild Insights from everything now loaded.
+        state.insights.loaded = false;
+        maybeBuildInsights();
+        st.loadingOlder = false;
+        if (state.activeTab === tab) renderItems(); else updateLoadOlder(tab);
+      } catch (err) {
+        st.loadingOlder = false;
+        if (destroyed) return;
+        updateLoadOlder(tab);
+        getEl("rpu-load-older-note").textContent = err.friendly ? "A lot of traffic right now. Try again in a bit." : "Couldn't load older items. Try again.";
+      }
+      refreshChrome();
     }
 
     /* ── the one-way pipeline: Posts, then Comments, then Insights ──
@@ -1250,10 +1312,10 @@
       const fetchId = ++st.fetchId;
       refreshChrome();
       try {
-        const items = await fetchAllItems(tab, username, "new", "all", () => {});
+        const { items, after } = await fetchAllItems(tab, username, "new", "all", () => {});
         if (st.fetchId !== fetchId || destroyed) return; // superseded, or this copy was replaced
-        loadedData.user = username; loadedData[tab] = items;
-        st.items = items; st.loaded = true; st.fullyLoaded = true; st.page = 0; st.retries = 0;
+        loadedData.user = username; loadedData[tab] = items; loadedData[tab + "After"] = after; // [Trello #33]
+        st.items = items; st.after = after; st.loaded = true; st.fullyLoaded = true; st.page = 0; st.retries = 0;
         if (tab === "posts") trackPosts(items.length);
         if (state.activeTab === tab) renderItems();
         if (tab === "posts") ensureData("comments");   // posts are in: start comments
@@ -1272,7 +1334,7 @@
     function maybeBuildInsights() {
       const P = state.posts, C = state.comments, I = state.insights;
       if (I.loaded || !P.loaded || !C.loaded) return;
-      I.data = tallySubreddits(P.items.slice(0, INSIGHT_COMMENT_LIMIT), C.items.slice(0, INSIGHT_COMMENT_LIMIT));
+      I.data = tallySubreddits(P.items, C.items); // [Trello #33] all loaded items, not just the first 100
       I.loaded = true;
       if (state.activeTab === "insights") renderInsightsView();
       refreshChrome();
@@ -1287,6 +1349,7 @@
       state.flagOnly = false;
       state.nsfwOnly = false;
       getEl("rpu-pagination").style.display = "none";
+      updateLoadOlder(tab); // [Trello #33] hides it on Insights and while loading
       clearContent();
       if (tab === "insights") {
         if (state.insights.loaded) renderInsightsView();
@@ -1397,6 +1460,7 @@
       });
 
       // Pagination
+      getEl("rpu-load-older").addEventListener("click", () => loadOlder(state.activeTab)); // [Trello #33]
       getEl("rpu-prev-page").addEventListener("click", () => goToPage(-1));
       getEl("rpu-next-page").addEventListener("click", () => goToPage(1));
 
