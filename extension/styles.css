@@ -807,3 +807,9 @@ html[data-rpu-theme="dark"] #rpu-panel { --rpu-c-nsfw: #ff6fa5; --rpu-c-mod: #ff
 #rpu-panel .rpu-flag-bg-auto { background: var(--rpu-c-auto); }
 #rpu-panel .rpu-flag-bg-user { background: var(--rpu-c-user); }
 #rpu-panel .rpu-flag-nsfw { color: var(--rpu-c-nsfw); }
+
+
+/* [Trello #15] The public-profile "Check archives" box sits above a visible feed,
+   so it is quieter than the hidden-profile Reveal box it reuses. */
+#rpu-trigger-wrap.rpu-trigger-public { margin-bottom: 12px; }
+#rpu-trigger-wrap.rpu-trigger-public .rpu-trigger-inner { padding-top: 12px; padding-bottom: 12px; }
