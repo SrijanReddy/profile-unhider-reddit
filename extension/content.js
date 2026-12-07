@@ -398,6 +398,56 @@
     throw busyError();
   }
 
+  /* ── lookup cache ── [Trello #56]
+     Before this fix the cache lived in window.sessionStorage. A content script shares
+     that storage with the page, so reddit.com's own scripts could read keys like
+     "rpu-comment:<username>" and learn which profiles the user revealed.
+     The cache now lives in chrome.storage.session: extension-only storage that the
+     page cannot read, and that is cleared when the browser closes (the same lifetime
+     sessionStorage had, but per browser instead of per tab).
+     background.js opens storage.session to content scripts with setAccessLevel().
+     If storage.session is unavailable (older browser, or this tab's script was
+     orphaned by an extension reload, see GitHub #47) we fall back to an in-memory
+     Map, which is also invisible to the page. */
+  const CACHE_TTL_MS = 10 * 60 * 1000;
+  const memCache = new Map();
+  const sessionArea = () => {
+    try { return (chrome.storage && chrome.storage.session) || null; } catch (e) { return null; }
+  };
+
+  async function cacheGet(key) {
+    const area = sessionArea();
+    let hit = null;
+    if (area) {
+      try { hit = (await area.get(key))[key] || null; } catch (e) { hit = null; }
+    }
+    if (!hit) hit = memCache.get(key) || null;
+    // Never serve an expired or empty entry.
+    if (!hit || !hit.items || !hit.items.length || Date.now() - hit.t >= CACHE_TTL_MS) return null;
+    return hit.items;
+  }
+
+  async function cacheSet(key, items) {
+    const entry = { t: Date.now(), items };
+    memCache.set(key, entry);
+    const area = sessionArea();
+    if (!area) return;
+    try {
+      // Drop our own expired entries first so storage.session (10 MB quota) can't
+      // fill up over a long browsing session.
+      const all = await area.get(null);
+      const stale = Object.keys(all).filter((k) => k.startsWith("rpu-") && Date.now() - ((all[k] && all[k].t) || 0) >= CACHE_TTL_MS);
+      if (stale.length) await area.remove(stale);
+      await area.set({ [key]: entry });
+    } catch (e) { /* quota or orphaned context: the in-memory copy above still works */ }
+  }
+
+  // One-time cleanup: remove entries earlier versions left in the page's
+  // sessionStorage, so nothing about past lookups stays readable by the page.
+  try {
+    Object.keys(sessionStorage).filter((k) => /^rpu-(comment|submission):/.test(k)).forEach((k) => sessionStorage.removeItem(k));
+  } catch (e) {}
+
   // Shared by posts and comments. Pagination is time-cursor based: `after` holds the
   // created_utc (unix seconds) of the last item from the previous page, passed back as
   // `before`. Both archives cap page size at 100 and only order by time.
@@ -408,14 +458,13 @@
     // Remember responses for a few minutes so reloading the profile or reopening the
     // panel costs no requests. Never serve (or save) a cached "empty".
     const cacheKey = "rpu-" + kind + ":" + u + ":" + limit + ":" + (before || "");
-    let items = null;
-    try {
-      const hit = JSON.parse(sessionStorage.getItem(cacheKey) || "null");
-      if (hit && hit.items.length && Date.now() - hit.t < 10 * 60 * 1000) { items = hit.items; net.source = "cache"; }
-    } catch (e) {}
+    // [Trello #56] Read and write through cacheGet/cacheSet (extension storage)
+    // instead of the page's sessionStorage.
+    let items = await cacheGet(cacheKey);
+    if (items) net.source = "cache";
     if (!items) {
       items = await enqueue(() => requestFromServers(kind, u, limit, before));
-      if (items.length) { try { sessionStorage.setItem(cacheKey, JSON.stringify({ t: Date.now(), items })); } catch (e) {} }
+      if (items.length) await cacheSet(cacheKey, items);
     }
     const last = items[items.length - 1];
     return { items, after: (last && items.length === limit) ? last.created_utc : null };

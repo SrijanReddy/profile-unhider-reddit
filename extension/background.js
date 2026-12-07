@@ -17,6 +17,18 @@ function refreshUninstallUrl() {
 }
 refreshUninstallUrl();
 
+/* ── [Trello #56] Let content scripts use chrome.storage.session ──
+   content.js keeps its lookup cache there instead of the page's sessionStorage,
+   which reddit.com can read. storage.session is closed to content scripts by
+   default; this opens it to them (never to the web page itself). It has to be
+   set on every service-worker start, like the uninstall URL above. */
+try {
+  if (chrome.storage && chrome.storage.session && chrome.storage.session.setAccessLevel) {
+    var p = chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_AND_UNTRUSTED_CONTEXTS" });
+    if (p && typeof p.catch === "function") p.catch(function () {});
+  }
+} catch (e) { /* older browsers: content.js falls back to an in-memory cache */ }
+
 chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === "install") {
     chrome.tabs.create({ url: "https://profile-unhider.vercel.app/welcome" });
