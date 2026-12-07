@@ -199,7 +199,8 @@
       if (!tabs || !tabs[0]) { setStatus("idle", "", "No active tab", "Open Reddit to use this extension"); return; }
       const url = tabs[0].url || "";
       if (!url.includes("reddit.com")) { setStatus("idle", "", "Not a Reddit page", "Extension idle on this tab"); return; }
-      if (!url.includes("reddit.com/user/")) { setStatus("active", "", "Active — watching", "Navigate to a Reddit profile to use"); return; }
+      // [Trello #14] Old Reddit profile URLs can also be /u/<name>.
+      if (!/reddit\.com\/(user|u)\//.test(url)) { setStatus("active", "", "Active — watching", "Navigate to a Reddit profile to use"); return; }
       chrome.tabs.sendMessage(tabs[0].id, { type: "getStatus" }, (response) => {
         if (chrome.runtime.lastError) { setStatus("active", "", "Active — watching", "On a Reddit profile page"); return; }
         if (response && response.injected) {
