@@ -323,7 +323,9 @@
      "a lot of traffic" error with a retry countdown. */
   const REQUEST_GAP_MS = 1500;
   const REQUEST_TIMEOUT_MS = 12000;
-  const BACKOFF_MS = [10000, 30000, 60000];
+  // [Trello #42] Longer tail: a server that keeps refusing now rests for up to
+  // 5 minutes instead of being retried every 60 s. Was: [10000, 30000, 60000].
+  const BACKOFF_MS = [10000, 30000, 60000, 120000, 300000];
   const net = {
     servers: [
       { n: 1, state: "ok", until: 0, fails: 0, ms: null,
@@ -360,16 +362,87 @@
     return run;
   }
 
+  /* [Trello #42] "Now constantly says server is too busy."
+     Server cooldowns lived only in this page's memory. Every reload, every new tab
+     and every in-app navigation that re-ran the script started with both servers
+     marked "ok", so a user who reloaded because they saw "busy" immediately sent
+     fresh requests to an archive that was still rate-limiting them, which extended
+     the ban and showed "busy" again. With several Reddit tabs open, each tab did
+     this on its own.
+     Cooldowns are now shared through chrome.storage.local: when one tab learns a
+     server is busy, every tab (and the next page load) skips it until its cooldown
+     ends. We also honour the standard Retry-After header, read x-ratelimit-reset
+     both as "seconds from now" and as a Unix timestamp, and add jitter so tabs
+     don't all retry at the same instant.
+     Note: open PR #52 changes the retry loop and retryInSeconds() in this same
+     area; the two changes are complementary but will need a small merge. */
+  const COOLDOWN_KEY = "rpuServerCooldowns";
+  const jitter = (ms) => Math.round(ms * (0.8 + Math.random() * 0.4)); // ±20 %
+
+  function applySharedCooldowns(saved) {
+    saved = saved || {};
+    net.servers.forEach((s) => {
+      const c = saved[s.n];
+      if (c && c.until > Date.now() && c.until > s.until) {
+        s.until = c.until; s.fails = Math.max(s.fails, c.fails || 0); s.state = "busy";
+      }
+    });
+    netNotify();
+  }
+
+  // Loaded once at start; requestFromServers() waits for it (at most 500 ms) so the
+  // very first request of a page already knows about another tab's cooldown.
+  const cooldownsReady = new Promise((resolve) => {
+    setTimeout(resolve, 500);
+    try {
+      chrome.storage.local.get([COOLDOWN_KEY], (res) => {
+        try { if (!chrome.runtime.lastError) applySharedCooldowns(res[COOLDOWN_KEY]); } catch (e) {}
+        resolve();
+      });
+    } catch (e) { resolve(); } // orphaned script after an extension reload (GitHub #47)
+  });
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes[COOLDOWN_KEY]) applySharedCooldowns(changes[COOLDOWN_KEY].newValue);
+    });
+  } catch (e) {}
+
+  function saveSharedCooldowns() {
+    const out = {};
+    net.servers.forEach((s) => { if (s.until > Date.now()) out[s.n] = { until: s.until, fails: s.fails }; });
+    try { chrome.storage.local.set({ [COOLDOWN_KEY]: out }); } catch (e) {}
+  }
+
+  // How long the server asked us to wait, in ms, or 0 if it didn't say.
+  function serverRequestedWait(res) {
+    if (!res) return 0;
+    const retryAfter = res.headers.get("retry-after");          // seconds or an HTTP date
+    if (retryAfter) {
+      const sec = Number(retryAfter);
+      if (sec > 0) return sec * 1000;
+      const at = Date.parse(retryAfter);
+      if (at > Date.now()) return at - Date.now();
+    }
+    const reset = Number(res.headers.get("x-ratelimit-reset"));
+    if (reset > 1e9) return Math.max(0, reset * 1000 - Date.now()); // a Unix timestamp
+    if (reset > 0) return reset * 1000;                             // seconds from now
+    return 0;
+  }
+
   function markFailure(s, res) {
     s.fails++;
     let wait = BACKOFF_MS[Math.min(s.fails - 1, BACKOFF_MS.length - 1)];
-    const reset = res ? Number(res.headers.get("x-ratelimit-reset")) : 0; // seconds, when the server exposes it
-    if (reset > 0 && reset < 600) wait = reset * 1000;
-    s.until = Date.now() + wait;
+    // Was: only x-ratelimit-reset, and only when under 600 s (so a Unix timestamp
+    // in that header was silently ignored).
+    const asked = serverRequestedWait(res);
+    if (asked > 0 && asked < 15 * 60 * 1000) wait = Math.max(wait, asked);
+    s.until = Date.now() + jitter(wait);
     s.state = "busy";
+    saveSharedCooldowns(); // [Trello #42] tell other tabs and the next page load
   }
 
   async function requestFromServers(kind, u, limit, before) {
+    await cooldownsReady; // [Trello #42] know about other tabs' cooldowns first
     const order = [...net.servers];
     if (net.preferred) order.sort((a, b) => (a.n === net.preferred ? -1 : 0) - (b.n === net.preferred ? -1 : 0));
     let emptyFirstPage = null;
@@ -381,7 +454,9 @@
         const res = await fetch(s.url(kind, u, limit, before), { headers: { Accept: "application/json" }, signal: ctl.signal });
         if (!res.ok) { markFailure(s, res); netNotify(); continue; }
         const got = (await res.json()).data || [];
+        const wasCooling = s.fails > 0;
         s.state = "ok"; s.fails = 0; s.until = 0; s.ms = Date.now() - t0;
+        if (wasCooling) saveSharedCooldowns(); // [Trello #42] clear it for other tabs too
         // The archives have different coverage: one can answer 200 with an empty list for a
         // user the other has plenty of. An empty *first* page is suspicious, so try the other.
         if (!got.length && !before && s !== order[order.length - 1]) { emptyFirstPage = got; netNotify(); continue; }
