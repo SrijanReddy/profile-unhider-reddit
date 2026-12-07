@@ -87,19 +87,57 @@ function scanForCards(root) {
   root.querySelectorAll?.('[data-testid="user-hover-card"]').forEach(handleHoverCard);
 }
 
+/* ── [Trello #57] Watching the page without piling up observers ──
+   Before this fix, deepObserve() ran querySelectorAll('*') on every added node, on
+   every mutation, and attached a NEW MutationObserver to a shadow root each time it
+   saw that root again. On Reddit's constantly changing DOM the number of observers
+   kept growing while browsing, and each one re-scanned whole subtrees.
+   Now:
+   1. observedRoots (a WeakSet) makes sure each document/shadow root gets exactly one
+      observer. WeakSet entries vanish when Reddit removes the element, so nothing
+      leaks.
+   2. Added nodes are queued and processed once per animation frame, so a burst of
+      hundreds of mutations costs one pass instead of hundreds, and nodes Reddit
+      removed again before the frame are skipped entirely. */
+const observedRoots = new WeakSet();
+let pendingNodes = [];
+let flushScheduled = false;
+
+// Same search as before (the node and its descendants), but now it runs once per
+// frame per surviving node, and roots already observed are skipped by deepObserve.
+function findShadowRoots(node) {
+  const roots = [];
+  if (node.shadowRoot) roots.push(node.shadowRoot);
+  node.querySelectorAll?.('*').forEach((el) => { if (el.shadowRoot) roots.push(el.shadowRoot); });
+  return roots;
+}
+
+function flushPending() {
+  flushScheduled = false;
+  const nodes = pendingNodes;
+  pendingNodes = [];
+  for (const node of nodes) {
+    if (!node.isConnected) continue; // Reddit already removed it: nothing to do
+    if (node.matches?.('[data-testid="user-hover-card"]')) handleHoverCard(node);
+    scanForCards(node);
+    findShadowRoots(node).forEach(deepObserve);
+  }
+}
+
 // watches a node's subtree AND attaches to any shadow roots that appear
 function deepObserve(root) {
+  if (observedRoots.has(root)) return; // [Trello #57] one observer per root, ever
+  observedRoots.add(root);
   scanForCards(root);
   const obs = new MutationObserver((mutations) => {
     for (const m of mutations) {
       for (const node of m.addedNodes) {
-        if (node.nodeType !== 1) continue;
-        if (node.matches?.('[data-testid="user-hover-card"]')) handleHoverCard(node);
-        scanForCards(node);
-        if (node.shadowRoot) deepObserve(node.shadowRoot);
-        // catch elements whose shadowRoot attaches slightly later
-        node.querySelectorAll?.('*').forEach(el => { if (el.shadowRoot) deepObserve(el.shadowRoot); });
+        if (node.nodeType === 1) pendingNodes.push(node);
       }
+    }
+    if (pendingNodes.length && !flushScheduled) {
+      flushScheduled = true;
+      requestAnimationFrame(flushPending);
     }
   });
   obs.observe(root, { childList: true, subtree: true });
