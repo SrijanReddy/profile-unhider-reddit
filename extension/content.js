@@ -9,7 +9,16 @@
      redesign: different DOM, no shreddit web components, and API calls must be
      same-origin. ORIGIN keeps both the fetches and the links we render on
      whichever Reddit the user is actually browsing. */
-  const IS_OLD_REDDIT = location.hostname === "old.reddit.com";
+  // [Trello #14] "No button on old Reddit". Old Reddit was detected by hostname only,
+  // but people who turned on "Use old Reddit as my default" in their preferences get
+  // the old, server-rendered layout on www.reddit.com. There the redesign detector
+  // ran, never found its phrases, and no Reveal button appeared. We now detect the
+  // old layout from the DOM as well: the redesign always has a <shreddit-app> root,
+  // old Reddit never does and always has #header and the .side column.
+  const IS_OLD_REDDIT = location.hostname === "old.reddit.com" || isOldLayout();
+  function isOldLayout() {
+    return !document.querySelector("shreddit-app") && !!document.getElementById("header") && !!document.querySelector(".side");
+  }
   const ORIGIN = location.origin;
   if (IS_OLD_REDDIT) document.documentElement.classList.add("rpu-old");
 
@@ -66,7 +75,9 @@
   }
 
   function getUsername() {
-    const m = window.location.pathname.match(/^\/user\/([^/]+)/i);
+    // [Trello #14] Old Reddit also serves profiles at /u/<name> (the redesign
+    // redirects that to /user/), so accept both or the old layout never injects.
+    const m = window.location.pathname.match(/^\/(?:user|u)\/([^/]+)/i);
     return m ? m[1] : null;
   }
 
@@ -78,6 +89,12 @@
   // when karma proves the account has activity (same heuristic as the hover badges).
   function isOldRedditProfileHidden() {
     if (!/^\/(user|u)\/[^/]+\/?(overview\/?)?$/i.test(location.pathname)) return false;
+    // [Trello #14] If old Reddit ever shows an explicit "hidden" notice (the same
+    // wording as the redesign), trust it directly; no karma check needed.
+    const explicit = ["likes to keep their posts hidden", "profile is hidden", "set their profile to private", "hidden by the user"];
+    const explicitNotice = Array.from(document.querySelectorAll("div.content div, div.content p, div.content span"))
+      .some((e) => e.childElementCount === 0 && e.textContent.length < 300 && explicit.some((p) => e.textContent.toLowerCase().includes(p)));
+    if (explicitNotice) return true;
     const text = (document.body.innerText || "").toLowerCase();
     if (!text.includes("there doesn't seem to be anything here") && !document.getElementById("noresults")) return false;
     const num = (sel) => {
