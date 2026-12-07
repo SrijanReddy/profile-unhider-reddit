@@ -202,7 +202,10 @@
       if (!url.includes("reddit.com/user/")) { setStatus("active", "", "Active — watching", "Navigate to a Reddit profile to use"); return; }
       chrome.tabs.sendMessage(tabs[0].id, { type: "getStatus" }, (response) => {
         if (chrome.runtime.lastError) { setStatus("active", "", "Active — watching", "On a Reddit profile page"); return; }
-        if (response && response.injected) {
+        // [Trello #15] Public profiles now get a "Check archives" box too.
+        if (response && response.injected && response.mode === "public") {
+          setStatus("active", "", "Public profile", "Check archives box added for hidden communities");
+        } else if (response && response.injected) {
           setStatus("detected", "detected", "Hidden profile detected", "Reveal button injected on this page");
         } else {
           setStatus("active", "", "Active — watching", "No hidden profile detected yet");

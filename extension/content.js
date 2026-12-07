@@ -824,7 +824,7 @@
   }
 
   /* ── panel ── */
-  function buildPanel(username) {
+  function buildPanel(username, mode) {
     const panel = document.createElement("div");
     panel.id = "rpu-panel";
     panel.innerHTML = `
@@ -833,7 +833,7 @@
           <div class="rpu-avatar">${esc(String(username[0]).toUpperCase())}</div>
           <div>
             <p class="rpu-username">u/${esc(username)}</p>
-            <p class="rpu-sub-label">Profile hidden</p>
+            <p class="rpu-sub-label">${mode === "public" ? "Public profile, archive copy" : "Profile hidden"}</p>
           </div>
         </div>
         <div class="rpu-head-actions">
@@ -908,19 +908,43 @@
   let liveInstance = null;
   const loadedData = { user: null, posts: null, comments: null };
 
-  function inject(username) {
+  /* [Trello #15] Profiles that hide only SOME communities.
+     Reddit's "Curate your profile" setting can hide chosen communities while the
+     rest of the profile stays public. Those profiles show posts, so no "hidden"
+     notice ever appears and the extension did nothing (the reporter saw the
+     profile "detected as a public one"). Reddit shows no marker for a partly
+     hidden profile, so it can't be detected reliably. Instead, on a public profile
+     we now add a small "Check archives" box above the feed. It opens the same
+     panel; the archive copy includes posts from communities hidden from the
+     profile. mode is "hidden" (the original behaviour) or "public" (the new box).
+       - "hidden": hides Reddit's notice and puts the Reveal box in its place.
+       - "public": hides nothing; the box sits above the profile feed. */
+  function findPublicAnchor() {
+    if (IS_OLD_REDDIT) {
+      const content = document.querySelector('div.content[role="main"]') || document.querySelector("div.content");
+      return content && content.querySelector("#siteTable");
+    }
+    return document.querySelector("shreddit-feed");
+  }
+
+  function inject(username, mode) {
+    mode = mode || "hidden";
     if (document.getElementById("rpu-trigger-wrap")) return;
     if (liveInstance) liveInstance.destroy(); // stop the previous copy before creating a new one
     let destroyed = false;
 
     window.__rpuInjected = true;
-    trackProfile(username);
+    window.__rpuMode = mode;
+    // [Trello #15] Only hidden profiles count as "revealed" on inject. A public
+    // profile counts once its archive panel is actually opened (see openPanel).
+    if (mode === "hidden") trackProfile(username);
 
     // Disclaimer in profile header
     const profileMain = IS_OLD_REDDIT
       ? (document.querySelector('div.content[role="main"]') || document.querySelector("div.content"))
       : document.querySelector('[data-testid="profile-main"], div.px-md.relative.pt-md');
-    if (profileMain && !document.getElementById("rpu-disclaimer")) {
+    // [Trello #15] No header notice on public profiles: the box itself explains.
+    if (mode === "hidden" && profileMain && !document.getElementById("rpu-disclaimer")) {
       const disclaimer = document.createElement("div");
       disclaimer.id = "rpu-disclaimer";
       disclaimer.innerHTML = `
@@ -943,7 +967,7 @@
       }
     }
 
-    const anchor = findHiddenMessageEl();
+    const anchor = mode === "public" ? findPublicAnchor() : findHiddenMessageEl();
     if (!anchor) return;
 
     const triggerWrap = document.createElement("div");
@@ -959,9 +983,11 @@
             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
             <circle cx="12" cy="12" r="3"/>
           </svg>
-          Reveal activity
+          ${mode === "public" ? "Check archives" : "Reveal activity"}
         </button>
-        <div class="rpu-trigger-sub">Shows posts &amp; comments from public archives</div>
+        <div class="rpu-trigger-sub">${mode === "public"
+          ? "This profile is public, but it may hide some communities. The archive copy includes them."
+          : "Shows posts &amp; comments from public archives"}</div>
       </div>`;
 
     // Old Reddit: sit directly under the sort bar rather than wherever the notice
@@ -970,7 +996,9 @@
     const oldAfter = oldMenu && document.getElementById("rpu-disclaimer") ? document.getElementById("rpu-disclaimer") : oldMenu;
     if (oldAfter && oldAfter.parentElement === anchor.parentElement) oldAfter.after(triggerWrap);
     else anchor.parentElement.insertBefore(triggerWrap, anchor);
-    anchor.style.display = "none";
+    // [Trello #15] Only a hidden profile's notice is replaced; a public feed stays visible.
+    if (mode === "hidden") anchor.style.display = "none";
+    if (mode === "public") triggerWrap.classList.add("rpu-trigger-public");
 
     let panelEl = null;
     let panelOpen = false;
@@ -1327,7 +1355,8 @@
 
     function openPanel() {
       if (panelEl) return;
-      panelEl = buildPanel(username);
+      panelEl = buildPanel(username, mode);
+      if (mode === "public") trackProfile(username); // [Trello #15] count on first open
       triggerWrap.after(panelEl);
       maybeShowRatingNudge();
 
@@ -1461,7 +1490,7 @@
       const btn = getEl("rpu-reveal-btn");
       if (btn) {
         btn.classList.remove("rpu-active");
-        btn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> Reveal activity`;
+        btn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> ${mode === "public" ? "Check archives" : "Reveal activity"}`;
       }
     }
 
@@ -1479,36 +1508,68 @@
   }
 
   /* ── polling + SPA ── */
-  let injected = false, checks = 0;
+  // [Trello #15] injectedMode replaces the old true/false flag:
+  //   null      nothing injected yet
+  //   "public"  the small "Check archives" box is up; keep polling, because a
+  //             hidden-profile notice can still render late, and it wins
+  //   "hidden"  the Reveal box is up; polling stops
+  let injectedMode = null, checks = 0;
+  // Wait this many polls (800 ms each, so ~3 s) before deciding a profile is public,
+  // so a hidden profile whose notice renders a little late isn't misread.
+  const PUBLIC_AFTER_CHECKS = 4;
 
   function tryInject() {
-    if (injected) return;
+    if (injectedMode === "hidden") return;
     const username = getUsername();
     if (!username) return;
-    if (isProfileHidden()) { injected = true; inject(username); }
+    if (isProfileHidden()) {
+      if (injectedMode === "public") {
+        // Upgrade: remove the public box and its panel, then inject the real one.
+        if (liveInstance) liveInstance.destroy();
+        const old = document.getElementById("rpu-trigger-wrap");
+        if (old) old.remove();
+      }
+      injectedMode = "hidden";
+      inject(username, "hidden");
+      return;
+    }
+    if (!injectedMode && checks >= PUBLIC_AFTER_CHECKS && findPublicAnchor()) {
+      injectedMode = "public";
+      inject(username, "public");
+    }
   }
 
-  const timer = setInterval(() => {
-    checks++;
-    tryInject();
-    if (checks >= 30) {
-      clearInterval(timer);
-      // Show fallback banner if extension never triggered
-      if (!window.__rpuInjected && getUsername()) {
-        injectFallbackBanner();
+  // [Trello #15] The poll loop is now restartable. Before, after an in-app (SPA)
+  // navigation the loop was already stopped and only one tryInject() ran 1.2 s
+  // later, so a profile reached by clicking a username got a single check. The
+  // public-profile box needs several polls (PUBLIC_AFTER_CHECKS), so navigation
+  // now restarts the full loop.
+  let timer = null;
+  function startPolling() {
+    clearInterval(timer);
+    checks = 0;
+    timer = setInterval(() => {
+      checks++;
+      tryInject();
+      if (checks >= 30) {
+        clearInterval(timer);
+        // Show fallback banner if extension never triggered
+        if (!window.__rpuInjected && getUsername()) {
+          injectFallbackBanner();
+        }
       }
-    }
-    if (injected) clearInterval(timer);
-  }, 800);
+      if (injectedMode === "hidden") clearInterval(timer);
+    }, 800);
+  }
+  startPolling();
 
   let lastPath = location.pathname;
   new MutationObserver(() => {
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
-      injected = false;
-      checks = 0;
+      injectedMode = null; // [Trello #15] was: injected = false
       window.__rpuInjected = false;
-      setTimeout(tryInject, 1200);
+      startPolling(); // [Trello #15] was: a single setTimeout(tryInject, 1200)
     }
   }).observe(document.body, { childList: true, subtree: true });
 })();
@@ -1516,7 +1577,9 @@
 /* ── Message listener for popup status queries ── */
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "getStatus") {
-    sendResponse({ injected: window.__rpuInjected === true });
+    // [Trello #15] mode tells the popup whether the box is the hidden-profile
+    // Reveal box or the public-profile "Check archives" box.
+    sendResponse({ injected: window.__rpuInjected === true, mode: window.__rpuMode || null });
   }
   return true;
 });
