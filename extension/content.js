@@ -44,10 +44,24 @@
   });
 
   /* ── helpers ── */
+  // Escapes text for use inside HTML, including attribute values.
+  // [Trello #55] Single quotes are now escaped too, so esc() is safe in any
+  // attribute, not only double-quoted ones.
   function esc(str) {
     return String(str || "")
       .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  // [Trello #55] Archive data (Arctic Shift / PullPush) is third-party input that
+  // we insert with innerHTML into reddit.com. An image URL from it is only used if
+  // it is a plain http(s) URL, and it is escaped before it goes into src="...".
+  // Anything else (javascript:, data:, a value containing a quote) returns null and
+  // the caller falls back to the placeholder icon.
+  function safeImageUrl(url) {
+    const decoded = String(url || "").replace(/&amp;/g, "&").trim();
+    if (!/^https?:\/\/[^\s"'<>]+$/i.test(decoded)) return null;
+    return esc(decoded);
   }
 
   function timeAgo(utc) {
@@ -61,6 +75,9 @@
   }
 
   function fmtScore(n) {
+    // [Trello #55] Coerce to a number first: the value comes from the archives and
+    // used to be returned as-is (String(n)) straight into the HTML.
+    n = Number(n) || 0;
     if (n >= 1000) return (n / 1000).toFixed(1) + "k";
     return String(n);
   }
@@ -627,16 +644,17 @@
 
   function renderPost(p) {
     let thumbHtml;
-    const hasThumb = p.thumbnail && !["self","default","nsfw","image","spoiler",""].includes(p.thumbnail) && p.thumbnail.startsWith("http");
-    // Decode HTML entities in URLs before use
-    function decodeUrl(url) { return (url || "").replace(/&amp;/g, "&"); }
+    // [Trello #55] Before this fix the thumbnail and preview URLs were only
+    // &amp;-decoded and then placed in src="..." unescaped. safeImageUrl() both
+    // validates (http/https only) and escapes them.
+    const thumbUrl = ["self","default","nsfw","image","spoiler",""].includes(p.thumbnail) ? null : safeImageUrl(p.thumbnail);
 
-    if (hasThumb) {
-      thumbHtml = `<img src="${decodeUrl(p.thumbnail)}" alt="" loading="lazy" />`;
+    if (thumbUrl) {
+      thumbHtml = `<img src="${thumbUrl}" alt="" loading="lazy" />`;
     } else {
       const preview = p.preview && p.preview.images && p.preview.images[0];
       const res = preview && preview.resolutions;
-      const previewUrl = res && res.length > 0 ? decodeUrl(res[Math.min(1, res.length - 1)].url) : null;
+      const previewUrl = res && res.length > 0 ? safeImageUrl(res[Math.min(1, res.length - 1)].url) : null;
       thumbHtml = previewUrl
         ? `<img src="${previewUrl}" alt="" loading="lazy" />`
         : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:.3"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>`;
@@ -655,7 +673,7 @@
           </div>
           <a class="rpu-card-title" href="${ORIGIN}${esc(p.permalink)}" target="_blank" rel="noopener">${esc(p.title)}</a>
           <div class="rpu-card-footer">
-            <span class="rpu-comments-count">${commentIcon(11)} ${p.num_comments || 0} comments</span>
+            <span class="rpu-comments-count">${commentIcon(11)} ${Number(p.num_comments) || 0} comments</span>
           </div>
         </div>
       </div>`;
