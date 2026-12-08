@@ -1591,27 +1591,50 @@
     if (isProfileHidden()) { injected = true; inject(username); }
   }
 
-  const timer = setInterval(() => {
-    checks++;
-    tryInject();
-    if (checks >= 30) {
-      clearInterval(timer);
-      // Show fallback banner if extension never triggered
-      if (!window.__rpuInjected && getUsername()) {
-        injectFallbackBanner();
+  /* [bug/morethan3times] "First time I open Reddit it doesn't load anything."
+     Opening reddit.com and then clicking through to a profile is an in-app (SPA)
+     navigation, not a page load. Before this fix the poll loop below only ran on the
+     real page load: on the home page it found no username, gave up after 30 checks
+     (24 s), and every later navigation got exactly ONE check, 1.2 s after the URL
+     changed. If Reddit hadn't rendered "likes to keep their posts hidden" by then,
+     the Reveal box never appeared until the user refreshed (a refresh polls 30 times,
+     which is why refreshing "fixed" it).
+     Now every navigation restarts the full loop: up to 30 checks, 800 ms apart. */
+  let timer = null;
+  function startPolling() {
+    clearInterval(timer);
+    checks = 0;
+    timer = setInterval(() => {
+      checks++;
+      tryInject();
+      if (checks >= 30) {
+        clearInterval(timer);
+        // Show fallback banner if extension never triggered
+        if (!window.__rpuInjected && getUsername()) {
+          injectFallbackBanner();
+        }
       }
-    }
-    if (injected) clearInterval(timer);
-  }, 800);
+      if (injected) clearInterval(timer);
+    }, 800);
+  }
+  startPolling();
 
   let lastPath = location.pathname;
   new MutationObserver(() => {
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
       injected = false;
-      checks = 0;
       window.__rpuInjected = false;
-      setTimeout(tryInject, 1200);
+      // [bug/morethan3times] Remove the previous profile's box, panel, notice and
+      // fallback banner if Reddit kept them in the page. inject() refuses to run while
+      // a #rpu-trigger-wrap exists, so a leftover box from the last profile would
+      // silently block the new one. Stop its retry timers too.
+      if (liveInstance) { liveInstance.destroy(); liveInstance = null; }
+      ["rpu-trigger-wrap", "rpu-panel", "rpu-disclaimer", "rpu-fallback"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.remove();
+      });
+      startPolling(); // was: setTimeout(tryInject, 1200), a single check
     }
   }).observe(document.body, { childList: true, subtree: true });
 })();
