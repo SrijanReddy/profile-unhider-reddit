@@ -328,20 +328,10 @@
   const BACKOFF_MS = [10000, 30000, 60000, 120000, 300000];
   const net = {
     servers: [
-      /* [bug/morethan3times] Up to 1,000 items per request.
-         Arctic Shift only accepts limit 1-100 or "auto"; "auto" returns 100 to 1,000
-         results "depending on the capacity of the server" (api/README.md). A literal
-         limit=1000 would be rejected, so any request for more than 100 asks Server 1 for
-         "auto". If a big request times out ("Query timed out"), bigFailed makes later
-         requests to Server 1 ask for 100 instead, so the retry loop can still succeed.
-         PullPush caps `size` at 100, so Server 2 always gets at most 100. */
-      { n: 1, state: "ok", until: 0, fails: 0, ms: null, bigFailed: false,
-        url: function (kind, u, limit, before) {
-          const lim = limit > 100 ? (this.bigFailed ? 100 : "auto") : limit;
-          return "https://arctic-shift.photon-reddit.com/api/" + (kind === "comment" ? "comments" : "posts") + "/search?author=" + u + "&limit=" + lim + "&sort=desc&meta-app=profile-unhider" + (before ? "&before=" + before : "");
-        } },
+      { n: 1, state: "ok", until: 0, fails: 0, ms: null,
+        url: (kind, u, limit, before) => "https://arctic-shift.photon-reddit.com/api/" + (kind === "comment" ? "comments" : "posts") + "/search?author=" + u + "&limit=" + limit + "&sort=desc&meta-app=profile-unhider" + (before ? "&before=" + before : "") },
       { n: 2, state: "ok", until: 0, fails: 0, ms: null,
-        url: (kind, u, limit, before) => "https://api.pullpush.io/reddit/search/" + (kind === "comment" ? "comment" : "submission") + "/?author=" + u + "&size=" + Math.min(limit, 100) + "&sort=desc&sort_type=created_utc" + (before ? "&before=" + before : "") },
+        url: (kind, u, limit, before) => "https://api.pullpush.io/reddit/search/" + (kind === "comment" ? "comment" : "submission") + "/?author=" + u + "&size=" + limit + "&sort=desc&sort_type=created_utc" + (before ? "&before=" + before : "") },
     ],
     preferred: 0,        // 0 = automatic (Server 1 first); 1 or 2 = the user picked one
     active: 0,           // server that answered the last request
@@ -464,9 +454,6 @@
         const verdict = classify(res, await readBody(res));
         if (verdict.kind !== "ok") {
           failed = true; detail = `Server ${s.n}: ${verdict.msg}`;
-          // [bug/morethan3times] A 1,000-item request that timed out: ask this server for
-          // 100 from now on (only Server 1 has bigFailed; see net.servers).
-          if (limit > 100 && "bigFailed" in s && /timed? ?out/i.test(verdict.msg)) s.bigFailed = true;
           markFailure(s, res, verdict.kind === "skip"); netNotify(); continue;
         }
         const got = verdict.data;
@@ -497,7 +484,7 @@
   // created_utc (unix seconds) of the last item from the previous page, passed back as
   // `before`. Both archives cap page size at 100 and only order by time.
   async function fetchArchive(kind, username, after, limit) {
-    limit = Math.min(limit || 25, 1000); // [bug/morethan3times] was capped at 100
+    limit = Math.min(limit || 25, 100);
     const before = after ? encodeURIComponent(Math.floor(after)) : null;
     const u = encodeURIComponent(username);
     // Remember responses for a few minutes so reloading the profile or reopening the
@@ -513,9 +500,7 @@
       if (items.length) { try { sessionStorage.setItem(cacheKey, JSON.stringify({ t: Date.now(), items })); } catch (e) {} }
     }
     const last = items[items.length - 1];
-    // [bug/morethan3times] "auto" can return fewer than asked for even when more exist,
-    // so a page of 100 or more counts as "there may be older items".
-    return { items, after: (last && items.length >= Math.min(limit, 100)) ? last.created_utc : null };
+    return { items, after: (last && items.length === limit) ? last.created_utc : null };
   }
 
 //fetch-comments
@@ -562,13 +547,13 @@
   // walks every page (100 at a time) up front and hands back the full list.
   async function fetchAllItems(tab, username, sort, time, onProgress, onFirstPage, onLaterPage) {
     let after = null, pages = 0, all = [];
-    // Posts and comments: one request each. [bug/morethan3times] Each request now asks
-    // for up to 1,000 (was 100); see net.servers for how each archive handles that.
+    // Posts and comments: just the latest 100 (one request each) for now — no walking
+    // older history. Raise this to load more pages (the cursor paging is already in place).
     const MAX_PAGES = 1;
     do {
       const result = tab === "posts"
-        ? await fetchPosts(username, after, sort, time, 1000)
-        : await fetchComments(username, after, sort, time, 1000);
+        ? await fetchPosts(username, after, sort, time, 100)
+        : await fetchComments(username, after, sort, time, 100);
       all = all.concat(result.items);
       after = result.after;
       pages++;
@@ -916,7 +901,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input type="text" class="rpu-insight-search" id="rpu-insight-search" placeholder="Search subreddit…" autocomplete="off" />
       </div>` : ""}
-      <p class="rpu-insight-note">Based on the latest ${data.totalPosts.toLocaleString()} posts and ${data.totalComments.toLocaleString()} comments.</p>
+      <p class="rpu-insight-note">Based on the latest 100 posts and latest 100 comments.</p>
       <div class="rpu-insight-list" id="rpu-insight-list">${renderInsightRows(entries, maxTotal, "")}</div>`;
   }
 
@@ -1072,7 +1057,7 @@
     let panelEl = null;
     let panelOpen = false;
     const PAGE_SIZE = 25;
-    // [bug/morethan3times] INSIGHT_COMMENT_LIMIT (100) removed: Insights uses every item loaded.
+    const INSIGHT_COMMENT_LIMIT = 100;
     const step = (items) => ({ items: items || [], loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
     const kept = loadedData.user === username ? loadedData : { posts: null, comments: null };
     const state = {
@@ -1376,7 +1361,7 @@
     function maybeBuildInsights() {
       const P = state.posts, C = state.comments, I = state.insights;
       if (I.loaded || !P.loaded || !C.loaded) return;
-      I.data = tallySubreddits(P.items, C.items);
+      I.data = tallySubreddits(P.items.slice(0, INSIGHT_COMMENT_LIMIT), C.items.slice(0, INSIGHT_COMMENT_LIMIT));
       I.loaded = true;
       if (state.activeTab === "insights") renderInsightsView();
       refreshChrome();
