@@ -328,10 +328,20 @@
   const BACKOFF_MS = [10000, 30000, 60000, 120000, 300000];
   const net = {
     servers: [
-      { n: 1, state: "ok", until: 0, fails: 0, ms: null,
-        url: (kind, u, limit, before) => "https://arctic-shift.photon-reddit.com/api/" + (kind === "comment" ? "comments" : "posts") + "/search?author=" + u + "&limit=" + limit + "&sort=desc&meta-app=profile-unhider" + (before ? "&before=" + before : "") },
+      /* [bug/morethan3times] Up to 1,000 items per request.
+         Arctic Shift only accepts limit 1-100 or "auto"; "auto" returns 100 to 1,000
+         results "depending on the capacity of the server" (api/README.md). A literal
+         limit=1000 would be rejected, so any request for more than 100 asks Server 1 for
+         "auto". If a big request times out ("Query timed out"), bigFailed makes later
+         requests to Server 1 ask for 100 instead, so the retry loop can still succeed.
+         PullPush caps `size` at 100, so Server 2 always gets at most 100. */
+      { n: 1, state: "ok", until: 0, fails: 0, ms: null, bigFailed: false,
+        url: function (kind, u, limit, before) {
+          const lim = limit > 100 ? (this.bigFailed ? 100 : "auto") : limit;
+          return "https://arctic-shift.photon-reddit.com/api/" + (kind === "comment" ? "comments" : "posts") + "/search?author=" + u + "&limit=" + lim + "&sort=desc&meta-app=profile-unhider" + (before ? "&before=" + before : "");
+        } },
       { n: 2, state: "ok", until: 0, fails: 0, ms: null,
-        url: (kind, u, limit, before) => "https://api.pullpush.io/reddit/search/" + (kind === "comment" ? "comment" : "submission") + "/?author=" + u + "&size=" + limit + "&sort=desc&sort_type=created_utc" + (before ? "&before=" + before : "") },
+        url: (kind, u, limit, before) => "https://api.pullpush.io/reddit/search/" + (kind === "comment" ? "comment" : "submission") + "/?author=" + u + "&size=" + Math.min(limit, 100) + "&sort=desc&sort_type=created_utc" + (before ? "&before=" + before : "") },
     ],
     preferred: 0,        // 0 = automatic (Server 1 first); 1 or 2 = the user picked one
     active: 0,           // server that answered the last request
@@ -454,6 +464,9 @@
         const verdict = classify(res, await readBody(res));
         if (verdict.kind !== "ok") {
           failed = true; detail = `Server ${s.n}: ${verdict.msg}`;
+          // [bug/morethan3times] A 1,000-item request that timed out: ask this server for
+          // 100 from now on (only Server 1 has bigFailed; see net.servers).
+          if (limit > 100 && "bigFailed" in s && /timed? ?out/i.test(verdict.msg)) s.bigFailed = true;
           markFailure(s, res, verdict.kind === "skip"); netNotify(); continue;
         }
         const got = verdict.data;
@@ -484,7 +497,7 @@
   // created_utc (unix seconds) of the last item from the previous page, passed back as
   // `before`. Both archives cap page size at 100 and only order by time.
   async function fetchArchive(kind, username, after, limit) {
-    limit = Math.min(limit || 25, 100);
+    limit = Math.min(limit || 25, 1000); // [bug/morethan3times] was capped at 100
     const before = after ? encodeURIComponent(Math.floor(after)) : null;
     const u = encodeURIComponent(username);
     // Remember responses for a few minutes so reloading the profile or reopening the
@@ -500,7 +513,9 @@
       if (items.length) { try { sessionStorage.setItem(cacheKey, JSON.stringify({ t: Date.now(), items })); } catch (e) {} }
     }
     const last = items[items.length - 1];
-    return { items, after: (last && items.length === limit) ? last.created_utc : null };
+    // [bug/morethan3times] "auto" can return fewer than asked for even when more exist,
+    // so a page of 100 or more counts as "there may be older items".
+    return { items, after: (last && items.length >= Math.min(limit, 100)) ? last.created_utc : null };
   }
 
 //fetch-comments
@@ -542,18 +557,28 @@
     */
   }
 
-  /* [bug/morethan3times] Full history, not just the latest 100.
-     fetchAllItems() used to stop after one page (MAX_PAGES = 1), so the panel and
-     Insights only ever saw the latest 100 posts and 100 comments. Paging now happens in
-     the panel itself (ensureData() for the first page, loadOlder() for the rest), so the
-     newest items show at once and older pages keep arriving until the archive runs out.
-     This helper fetches ONE page (100 items, the archives' maximum). `after` is the
-     created_utc of the last item already loaded; the result's `after` is null when there
-     is nothing older. */
-  function fetchPage(tab, username, after) {
-    return tab === "posts"
-      ? fetchPosts(username, after, "new", "all", 100)
-      : fetchComments(username, after, "new", "all", 100);
+  // Reddit's listing/search endpoints cap `limit` at 100 and paginate via an opaque
+  // `after` cursor — there's no single request that returns "everything", so this
+  // walks every page (100 at a time) up front and hands back the full list.
+  async function fetchAllItems(tab, username, sort, time, onProgress, onFirstPage, onLaterPage) {
+    let after = null, pages = 0, all = [];
+    // Posts and comments: one request each. [bug/morethan3times] Each request now asks
+    // for up to 1,000 (was 100); see net.servers for how each archive handles that.
+    const MAX_PAGES = 1;
+    do {
+      const result = tab === "posts"
+        ? await fetchPosts(username, after, sort, time, 1000)
+        : await fetchComments(username, after, sort, time, 1000);
+      all = all.concat(result.items);
+      after = result.after;
+      pages++;
+      onProgress(all.length);
+      // Progressive rendering: let the caller paint page 1 immediately instead of
+      // waiting for the full history; later pages stream in behind it.
+      if (pages === 1 && onFirstPage) onFirstPage(all);
+      else if (pages > 1 && onLaterPage) onLaterPage(all);
+    } while (after && pages < MAX_PAGES);
+    return all;
   }
 
   /* ── insights: subreddit activity scan ── */
@@ -891,9 +916,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input type="text" class="rpu-insight-search" id="rpu-insight-search" placeholder="Search subreddit…" autocomplete="off" />
       </div>` : ""}
-      <p class="rpu-insight-note">${data.partial
-        ? `Based on the ${data.totalPosts.toLocaleString()} posts and ${data.totalComments.toLocaleString()} comments loaded so far. Older history is still loading and this updates as it arrives.`
-        : `Based on all ${data.totalPosts.toLocaleString()} posts and ${data.totalComments.toLocaleString()} comments in the archive.`}</p>
+      <p class="rpu-insight-note">Based on the latest ${data.totalPosts.toLocaleString()} posts and ${data.totalComments.toLocaleString()} comments.</p>
       <div class="rpu-insight-list" id="rpu-insight-list">${renderInsightRows(entries, maxTotal, "")}</div>`;
   }
 
@@ -980,9 +1003,7 @@
   // is still alive, so exactly one copy may be live at a time, and data already loaded
   // for the same user is kept so the fresh copy has nothing to refetch.
   let liveInstance = null;
-  // [bug/morethan3times] Also keeps each tab's paging cursor (null = whole history
-  // loaded), so a re-injected copy on the same profile resumes instead of starting over.
-  const loadedData = { user: null, posts: null, comments: null, postsAfter: null, commentsAfter: null };
+  const loadedData = { user: null, posts: null, comments: null };
 
   function inject(username) {
     if (document.getElementById("rpu-trigger-wrap")) return;
@@ -1051,14 +1072,9 @@
     let panelEl = null;
     let panelOpen = false;
     const PAGE_SIZE = 25;
-    // [bug/morethan3times] Per-tab paging state:
-    //   loaded       the first page is in: the tab is usable
-    //   after        cursor for the next older page (null = nothing older)
-    //   fullyLoaded  every page is in
-    //   olderError   the last older-page attempt failed; olderRetryAt = when we try again
-    // INSIGHT_COMMENT_LIMIT (100) is gone: Insights uses everything loaded.
-    const step = (items, after) => ({ items: items || [], after: after || null, loaded: !!items, fullyLoaded: !!items && !after, loadingOlder: false, olderError: null, olderRetryAt: 0, olderTries: 0, loading: false, page: 0, fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
-    const kept = loadedData.user === username ? loadedData : { posts: null, comments: null, postsAfter: null, commentsAfter: null };
+    // [bug/morethan3times] INSIGHT_COMMENT_LIMIT (100) removed: Insights uses every item loaded.
+    const step = (items) => ({ items: items || [], loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
+    const kept = loadedData.user === username ? loadedData : { posts: null, comments: null };
     const state = {
       activeTab: "posts",
       sort: "new",
@@ -1066,8 +1082,8 @@
       heatMetric: "all",
       flagOnly: false,
       nsfwOnly: false,
-      posts: step(kept.posts, kept.postsAfter),
-      comments: step(kept.comments, kept.commentsAfter),
+      posts: step(kept.posts),
+      comments: step(kept.comments),
       insights: { loaded: false, loading: false, data: null },
     };
     let ticker = null;
@@ -1191,16 +1207,13 @@
     const mmss = (sec) => Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
     const STEP_LABEL = { posts: "posts", comments: "comments" };
 
-    const countTag = (st) => st.items.length.toLocaleString() + (st.fullyLoaded ? "" : "+");
-
     function tabInfo() {
       const P = state.posts, C = state.comments, I = state.insights;
       return {
-        // [bug/morethan3times] "1,240+" while older pages are still coming.
-        posts: { locked: false, tag: P.loaded ? countTag(P) : P.error ? "paused" : "loading", cls: P.loaded ? "ok" : P.error ? "" : "busy" },
+        posts: { locked: false, tag: P.loaded ? String(P.items.length) : P.error ? "paused" : "loading", cls: P.loaded ? "ok" : P.error ? "" : "busy" },
         comments: {
           locked: !P.loaded,
-          tag: C.loaded ? countTag(C) : !P.loaded ? "after Posts" : C.error ? "paused" : "loading",
+          tag: C.loaded ? String(C.items.length) : !P.loaded ? "after Posts" : C.error ? "paused" : "loading",
           cls: C.loaded ? "ok" : P.loaded && !C.error ? "busy" : "",
         },
         insights: {
@@ -1257,13 +1270,6 @@
       const err = P.error || C.error;
       let dot, html;
       if (err) { dot = "bad"; html = `Not loading? <a data-act="switch">Switch server</a>`; }
-      else if (P.loaded && C.loaded && !(P.fullyLoaded && C.fullyLoaded)) {
-        // [bug/morethan3times] Older history is still streaming in (or waiting to retry).
-        const waiting = [P, C].find((st) => st.olderError && st.olderRetryAt > Date.now());
-        dot = waiting ? "bad" : "warn";
-        html = `Loading full history: ${P.items.length.toLocaleString()}${P.fullyLoaded ? "" : "+"} posts, ${C.items.length.toLocaleString()}${C.fullyLoaded ? "" : "+"} comments` +
-          (waiting ? ` · server busy, retrying in ${mmss(Math.ceil((waiting.olderRetryAt - Date.now()) / 1000))} (attempt ${waiting.olderTries + 1})` : "");
-      }
       else if (P.loaded && C.loaded) {
         dot = "ok";
         html = net.source === "cache" ? "Loaded from saved results · refreshed every 10 min" : `Loaded from Server ${net.source || net.active || 1} · saved for 10 min`;
@@ -1348,17 +1354,14 @@
       const fetchId = ++st.fetchId;
       refreshChrome();
       try {
-        // [bug/morethan3times] First page only; older pages follow in loadOlder().
-        const { items, after } = await fetchPage(tab, username, null);
+        const items = await fetchAllItems(tab, username, "new", "all", () => {});
         if (st.fetchId !== fetchId || destroyed) return; // superseded, or this copy was replaced
-        loadedData.user = username; loadedData[tab] = items; loadedData[tab + "After"] = after;
-        st.items = items; st.after = after; st.loaded = true; st.fullyLoaded = !after; st.page = 0; st.retries = 0;
+        loadedData.user = username; loadedData[tab] = items;
+        st.items = items; st.loaded = true; st.fullyLoaded = true; st.page = 0; st.retries = 0;
         if (tab === "posts") trackPosts(items.length);
         if (state.activeTab === tab) renderItems();
-        // Pipeline: posts' first page -> comments' first page -> insights -> the rest of
-        // both histories. Users see something from every tab before the long walk starts.
-        if (tab === "posts") ensureData("comments");
-        else { maybeBuildInsights(); loadHistory(); }
+        if (tab === "posts") ensureData("comments");   // posts are in: start comments
+        else maybeBuildInsights();                      // comments are in: build insights
       } catch (err) {
         if (st.fetchId !== fetchId || destroyed) return;
         st.error = err;
@@ -1370,84 +1373,12 @@
       }
     }
 
-    /* [bug/morethan3times] Walk the whole history, posts then comments, one request at a
-       time (the shared queue keeps the 1.5 s gap between requests), until the archive
-       has nothing older. A failed page is retried forever, from the same cursor, so
-       nothing already loaded is lost. The wait comes from the servers' cooldowns
-       (BACKOFF_MS up to 5 min, or what the server asked for). It runs while this copy
-       of the panel exists, even with the panel closed; leaving the profile stops it. */
-    let historyRunning = false;
-    async function loadHistory() {
-      if (historyRunning) return;
-      historyRunning = true;
-      try {
-        for (const tab of ["posts", "comments"]) {
-          const st = state[tab];
-          while (st.after && !destroyed) await loadOlder(tab);
-          if (!destroyed && !st.after) { st.fullyLoaded = true; loadedData[tab + "After"] = null; }
-        }
-        if (!destroyed) { rebuildInsights(true); refreshChrome(); }
-      } finally {
-        historyRunning = false;
-      }
-    }
-
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-    async function loadOlder(tab) {
-      const st = state[tab];
-      st.loadingOlder = true;
-      try {
-        const { items, after } = await fetchPage(tab, username, st.after);
-        if (destroyed) return;
-        // Paging is by timestamp, so an item on the page boundary can come back twice.
-        const seen = new Set(st.items.map((i) => i.id));
-        const fresh = items.filter((i) => !seen.has(i.id));
-        st.items = st.items.concat(fresh);
-        st.after = fresh.length ? after : null; // a page of only duplicates means we're done
-        st.olderError = null; st.olderTries = 0; st.olderRetryAt = 0;
-        loadedData[tab] = st.items; loadedData[tab + "After"] = st.after;
-        if (tab === "posts") trackPosts(fresh.length);
-        onHistoryGrew(tab);
-      } catch (err) {
-        if (destroyed) return;
-        st.olderError = err;
-        st.olderTries++;
-        const wait = Math.max(5, err.retryIn || 10) * 1000;
-        st.olderRetryAt = Date.now() + wait;
-        refreshChrome();
-        await sleep(wait); // then the while loop in loadHistory() tries the same page again
-      } finally {
-        st.loadingOlder = false;
-      }
-    }
-
-    // New older items only append at the end of the "new" order, so the page the user is
-    // reading doesn't move. The list and Insights are refreshed at most every 3 s.
-    let lastListRefresh = 0, lastInsightRefresh = 0;
-    function onHistoryGrew(tab) {
-      const now = Date.now();
-      if (state.activeTab === tab && panelOpen && now - lastListRefresh > 3000) { lastListRefresh = now; renderItems(); }
-      if (now - lastInsightRefresh > 3000) { lastInsightRefresh = now; rebuildInsights(false); }
-      refreshChrome();
-    }
-
-    // Insights from everything loaded so far. data.partial drives the "still loading"
-    // note. If the user is typing in the Insights search, don't redraw under them.
-    function rebuildInsights(final) {
-      const P = state.posts, C = state.comments, I = state.insights;
-      if (!P.loaded || !C.loaded) return;
-      I.data = tallySubreddits(P.items, C.items);
-      I.data.partial = !(final || (P.fullyLoaded && C.fullyLoaded));
-      I.loaded = true;
-      const typing = getEl("rpu-insight-search") && getEl("rpu-insight-search").value;
-      if (state.activeTab === "insights" && panelOpen && !typing) renderInsightsView();
-    }
-
     function maybeBuildInsights() {
       const P = state.posts, C = state.comments, I = state.insights;
       if (I.loaded || !P.loaded || !C.loaded) return;
-      rebuildInsights(false); // [bug/morethan3times] was: tally of the first 100 of each
+      I.data = tallySubreddits(P.items, C.items);
+      I.loaded = true;
+      if (state.activeTab === "insights") renderInsightsView();
       refreshChrome();
     }
 
@@ -1455,9 +1386,6 @@
     // this only displays what is there (or the loading / error state for that step).
     function loadTab(tab) {
       state.activeTab = tab;
-      // [bug/morethan3times] Data kept from an earlier copy of the panel (same profile):
-      // build Insights from it and resume walking the history where it stopped.
-      if (state.posts.loaded && state.comments.loaded) { maybeBuildInsights(); loadHistory(); }
       panelEl.querySelectorAll(".rpu-tab").forEach((btn) => btn.classList.toggle("rpu-tab-active", btn.dataset.tab === tab));
       getEl("rpu-item-search").value = "";
       state.flagOnly = false;
