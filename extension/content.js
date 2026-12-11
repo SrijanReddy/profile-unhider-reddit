@@ -1058,7 +1058,11 @@
     let panelOpen = false;
     const PAGE_SIZE = 25;
     const INSIGHT_COMMENT_LIMIT = 100;
-    const step = (items) => ({ items: items || [], loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
+    // [bug/morethan3times] view: what this tab looked like when the user left it (sort,
+    // time filter, search text, removed/NSFW filters). Together with `page` it's restored
+    // when they come back, so Posts page 2 is still page 2 after a visit to Comments.
+    const freshView = () => ({ sort: "new", time: "all", q: "", flagOnly: false, nsfwOnly: false });
+    const step = (items) => ({ items: items || [], loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, view: freshView(), fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
     const kept = loadedData.user === username ? loadedData : { posts: null, comments: null };
     const state = {
       activeTab: "posts",
@@ -1369,12 +1373,35 @@
 
     // Shows a tab. Data is fetched by ensureData() in pipeline order, never by clicking:
     // this only displays what is there (or the loading / error state for that step).
+    /* [bug/morethan3times] Remember each tab's place.
+       Before: opening a tab always reset it to page 1, sort "New", no time filter, an
+       empty search and both filters off. A user reading Posts page 2 who looked at
+       Comments came back to Posts page 1. Now the tab being left saves its view
+       (state[tab].view; the page number is already in state[tab].page) and the tab being
+       opened gets its own view back. The sort, time filter, search and filters are part of
+       the view because page 2 only means the same thing under the same sort and filters.
+       Changing the sort, a filter or the search inside a tab still starts that tab at
+       page 1, as before. The search text is saved as you type (see the input listener),
+       because closing the panel rebuilds the search box empty. */
+    function saveView(tab) {
+      if (tab !== "posts" && tab !== "comments") return;
+      Object.assign(state[tab].view, { sort: state.sort, time: state.time, flagOnly: state.flagOnly, nsfwOnly: state.nsfwOnly });
+    }
+
+    function restoreView(tab) {
+      const v = state[tab].view;
+      state.sort = v.sort; state.time = v.time; state.flagOnly = v.flagOnly; state.nsfwOnly = v.nsfwOnly;
+      getEl("rpu-item-search").value = v.q;
+      panelEl.querySelectorAll(".rpu-sort-btn").forEach((b) => b.classList.toggle("rpu-sort-active", b.dataset.sort === v.sort));
+      getEl("rpu-time-filter").style.display = v.sort === "top" ? "block" : "none";
+      getEl("rpu-time-select").value = v.time;
+    }
+
     function loadTab(tab) {
+      saveView(state.activeTab); // the tab we're leaving (also on reopening the panel)
       state.activeTab = tab;
       panelEl.querySelectorAll(".rpu-tab").forEach((btn) => btn.classList.toggle("rpu-tab-active", btn.dataset.tab === tab));
-      getEl("rpu-item-search").value = "";
-      state.flagOnly = false;
-      state.nsfwOnly = false;
+      if (tab === "posts" || tab === "comments") restoreView(tab);
       getEl("rpu-pagination").style.display = "none";
       clearContent();
       if (tab === "insights") {
@@ -1382,7 +1409,7 @@
         return;
       }
       const st = state[tab];
-      if (st.loaded) { st.page = 0; renderItems(); return; }
+      if (st.loaded) { renderItems(); return; } // [bug/morethan3times] keeps st.page (was: st.page = 0)
       if (st.error) {
         hideLoading();
         // [bug/morethan3times] Reopening the panel after it was closed mid-retry: the
@@ -1435,14 +1462,8 @@
           getEl("rpu-sort-bar").style.display = tab === "insights" ? "none" : "flex";
           // Comments are always chronological — the sort buttons are meaningless there
           panelEl.querySelector(".rpu-sort-options").style.display = tab === "comments" ? "none" : "flex";
-          if (tab !== "insights") {
-            // Reset sort to new when switching tabs
-            state.sort = "new";
-            state.time = "all";
-            panelEl.querySelectorAll(".rpu-sort-btn").forEach(b => b.classList.remove("rpu-sort-active"));
-            panelEl.querySelector('[data-sort="new"]').classList.add("rpu-sort-active");
-            getEl("rpu-time-filter").style.display = "none";
-          }
+          // [bug/morethan3times] Was: reset the sort to "New" here on every switch.
+          // loadTab() now saves the old tab's view and restores the new tab's.
           loadTab(tab);
         });
       });
@@ -1487,8 +1508,10 @@
       });
 
       // Search within loaded posts/comments
-      getEl("rpu-item-search").addEventListener("input", () => {
-        state[state.activeTab].page = 0;
+      getEl("rpu-item-search").addEventListener("input", (e) => {
+        const st = state[state.activeTab];
+        if (st.view) st.view.q = e.target.value; // [bug/morethan3times] remembered per tab
+        st.page = 0;
         renderItems();
       });
 
