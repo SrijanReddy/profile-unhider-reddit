@@ -323,7 +323,9 @@
      "a lot of traffic" error with a retry countdown. */
   const REQUEST_GAP_MS = 1500;
   const REQUEST_TIMEOUT_MS = 12000;
-  const BACKOFF_MS = [10000, 30000, 60000];
+  // [bug/morethan3times] Longer tail so "retry until it loads" paces itself: a server
+  // that keeps failing rests up to 5 minutes between attempts. Was: [10000, 30000, 60000].
+  const BACKOFF_MS = [10000, 30000, 60000, 120000, 300000];
   const net = {
     servers: [
       { n: 1, state: "ok", until: 0, fails: 0, ms: null,
@@ -341,13 +343,61 @@
   };
   const netNotify = () => net.listeners.forEach((f) => f());
   const serverBusy = (s) => Date.now() < s.until;
-  const retryInSeconds = () => Math.max(0, Math.ceil((Math.min(...net.servers.map((s) => s.until)) - Date.now()) / 1000));
+  // [bug/morethan3times] Only servers actually cooling down count. A server that just
+  // answered has until = 0, which used to drag the wait down to 0 seconds.
+  const retryInSeconds = () => {
+    const untils = net.servers.map((s) => s.until).filter((u) => u > Date.now());
+    return untils.length ? Math.ceil((Math.min(...untils) - Date.now()) / 1000) : 0;
+  };
 
-  function busyError() {
+  // detail: the most useful thing a server said, e.g. "Query timed out", shown under
+  // the error so a message carried by a 404 or 400 isn't lost.
+  function busyError(detail) {
     const e = new Error("A lot of traffic right now, please try again in a bit.");
     e.friendly = true;
     e.retryIn = retryInSeconds();
+    e.detail = detail || null;
     return e;
+  }
+
+  /* ── [bug/morethan3times] What each archive's answer means ──
+     Full table with sources: ops/skills/archive-apis/SKILL.md.
+
+     Arctic Shift (Server 1) documents only 429, with X-RateLimit-Reset (seconds until
+     reset) and X-RateLimit-Reset-At (time of reset), and "Query timed out" for slow
+     queries (retrying helps: the database warms up). PullPush (Server 2) documents no
+     error codes; it reports slow queries as metadata.timed_out = true on a 200.
+     Neither documents its error body, but both answer errors as JSON like
+     {"error": "..."}, so a 404 or 400 can carry a real message. We read it instead of
+     treating the status alone as the answer.
+
+     classify() returns one of:
+       ok       data we can show (an empty list is a real "nothing here" only on a clean 200)
+       retry    try again later on this server: 429, 403 (edge firewall), 408, 5xx,
+                network errors, timeouts, "Query timed out", timed_out: true
+       skip     this server can't answer this request (400, 404, 422 and other 4xx):
+                use the other server; retried only at the slowest pace
+     Every outcome except ok keeps the retry loop going (see scheduleRetry). */
+  async function readBody(res) {
+    try { return await res.json(); } catch (e) { return null; }
+  }
+  function errorMessage(body) {
+    if (!body || typeof body !== "object") return null;
+    const m = body.error || body.message || body.detail || (body.metadata && body.metadata.error);
+    return m ? String(m).slice(0, 200) : null;
+  }
+  function classify(res, body) {
+    const msg = errorMessage(body);
+    const timedOut = /timed? ?out/i.test(msg || "") || !!(body && body.metadata && body.metadata.timed_out);
+    if (res.ok) {
+      if (timedOut) return { kind: "retry", msg: msg || "The archive timed out" };
+      if (msg && !Array.isArray(body.data)) return { kind: "retry", msg }; // 200 carrying an error
+      return { kind: "ok", data: (body && Array.isArray(body.data)) ? body.data : [] };
+    }
+    if (timedOut) return { kind: "retry", msg: msg || "The archive timed out" };
+    const st = res.status;
+    if (st === 429 || st === 403 || st === 408 || st >= 500) return { kind: "retry", msg: msg || "HTTP " + st };
+    return { kind: "skip", msg: msg || "HTTP " + st };                  // 400, 404, 422, …
   }
 
   function enqueue(task) {
@@ -360,42 +410,74 @@
     return run;
   }
 
-  function markFailure(s, res) {
+  // How long the server asked us to wait, in ms (0 if it didn't say).
+  // [bug/morethan3times] Arctic Shift's documented X-RateLimit-Reset-At is now read too,
+  // plus the standard Retry-After. Reading a header only works if the archive exposes it
+  // to the browser (CORS); otherwise we fall back to BACKOFF_MS.
+  function serverRequestedWait(res) {
+    if (!res) return 0;
+    const h = (n) => res.headers.get(n);
+    const reset = Number(h("x-ratelimit-reset"));
+    if (reset > 1e9) return Math.max(0, reset * 1000 - Date.now()); // some servers send a Unix time here
+    if (reset > 0) return reset * 1000;                             // documented: seconds until reset
+    const at = Date.parse(h("x-ratelimit-reset-at") || "") || (Number(h("x-ratelimit-reset-at")) * 1000) || 0;
+    if (at > Date.now()) return at - Date.now();
+    const ra = h("retry-after");
+    if (ra) { const sec = Number(ra); if (sec > 0) return sec * 1000; const d = Date.parse(ra); if (d > Date.now()) return d - Date.now(); }
+    return 0;
+  }
+
+  function markFailure(s, res, slow) {
     s.fails++;
-    let wait = BACKOFF_MS[Math.min(s.fails - 1, BACKOFF_MS.length - 1)];
-    const reset = res ? Number(res.headers.get("x-ratelimit-reset")) : 0; // seconds, when the server exposes it
-    if (reset > 0 && reset < 600) wait = reset * 1000;
-    s.until = Date.now() + wait;
+    // slow: the server said the request itself is bad (a 4xx "skip"); ask again only at
+    // the slowest pace, in case it was a temporary problem on their side.
+    let wait = slow ? BACKOFF_MS[BACKOFF_MS.length - 1] : BACKOFF_MS[Math.min(s.fails - 1, BACKOFF_MS.length - 1)];
+    const asked = serverRequestedWait(res);
+    if (asked > 0 && asked < 15 * 60 * 1000) wait = Math.max(wait, asked);
+    s.until = Date.now() + Math.round(wait * (0.8 + Math.random() * 0.4)); // ±20 % jitter
     s.state = "busy";
   }
 
   async function requestFromServers(kind, u, limit, before) {
     const order = [...net.servers];
     if (net.preferred) order.sort((a, b) => (a.n === net.preferred ? -1 : 0) - (b.n === net.preferred ? -1 : 0));
-    let emptyFirstPage = null;
+    // failed: did any server fail on this pass? detail: the last message a server gave.
+    let emptyFirstPage = null, failed = false, detail = null;
     for (const s of order) {
-      if (serverBusy(s)) continue;
+      if (serverBusy(s)) { failed = true; continue; }
       const t0 = Date.now(), ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
       try {
         const res = await fetch(s.url(kind, u, limit, before), { headers: { Accept: "application/json" }, signal: ctl.signal });
-        if (!res.ok) { markFailure(s, res); netNotify(); continue; }
-        const got = (await res.json()).data || [];
+        // [bug/morethan3times] Read the body for errors too, then decide from status + body.
+        // Was: any non-200 was just "busy", and the body (e.g. a 404's message) was ignored.
+        const verdict = classify(res, await readBody(res));
+        if (verdict.kind !== "ok") {
+          failed = true; detail = `Server ${s.n}: ${verdict.msg}`;
+          markFailure(s, res, verdict.kind === "skip"); netNotify(); continue;
+        }
+        const got = verdict.data;
         s.state = "ok"; s.fails = 0; s.until = 0; s.ms = Date.now() - t0;
         // The archives have different coverage: one can answer 200 with an empty list for a
         // user the other has plenty of. An empty *first* page is suspicious, so try the other.
         if (!got.length && !before && s !== order[order.length - 1]) { emptyFirstPage = got; netNotify(); continue; }
+        // [bug/morethan3times] An empty first page is only trusted when no server failed
+        // on this pass: the data may be on the one that failed, so retry instead of
+        // telling the user "no posts".
+        if (!got.length && !before && failed) { emptyFirstPage = got; break; }
         net.active = s.n; net.source = s.n; net.failedOver = s.n !== order[0].n;
         netNotify();
         return got;
       } catch (e) {
+        // Network error, or our 12 s timeout aborted the request: always worth retrying.
+        failed = true; detail = `Server ${s.n}: ${e.name === "AbortError" ? "no answer in 12 s" : "network error"}`;
         markFailure(s, null); netNotify();
       } finally {
         clearTimeout(timer);
       }
     }
-    if (emptyFirstPage) return emptyFirstPage;
-    throw busyError();
+    if (emptyFirstPage && !failed) return emptyFirstPage;
+    throw busyError(detail);
   }
 
   // Shared by posts and comments. Pagination is time-cursor based: `after` holds the
@@ -976,7 +1058,11 @@
     let panelOpen = false;
     const PAGE_SIZE = 25;
     const INSIGHT_COMMENT_LIMIT = 100;
-    const step = (items) => ({ items: items || [], loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
+    // [bug/morethan3times] view: what this tab looked like when the user left it (sort,
+    // time filter, search text, removed/NSFW filters). Together with `page` it's restored
+    // when they come back, so Posts page 2 is still page 2 after a visit to Comments.
+    const freshView = () => ({ sort: "new", time: "all", q: "", flagOnly: false, nsfwOnly: false });
+    const step = (items) => ({ items: items || [], loaded: !!items, fullyLoaded: !!items, loading: false, page: 0, view: freshView(), fetchId: 0, error: null, retries: 0, retryAt: 0, retryTimer: null });
     const kept = loadedData.user === username ? loadedData : { posts: null, comments: null };
     const state = {
       activeTab: "posts",
@@ -1198,13 +1284,14 @@
 
     function renderStepError(tab, err) {
       const st = state[tab];
-      const auto = err.friendly && st.retryAt > Date.now();
+      const auto = st.retryAt > Date.now(); // [bug/morethan3times] every error now auto-retries
       const other = (net.preferred || net.active || 1) === 1 ? 2 : 1;
       getEl("rpu-content").insertAdjacentHTML("beforeend", `
         <div class="rpu-error">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
           <span><b>${err.friendly ? "A lot of traffic right now." : "Couldn't load " + STEP_LABEL[tab] + "."}</b>
-            ${auto ? `<span class="rpu-loading-sub">Trying again automatically in <span class="rpu-count" data-tab="${tab}">${mmss(Math.ceil((st.retryAt - Date.now()) / 1000))}</span>.</span>` : `<span class="rpu-loading-sub">Please try again in a bit.</span>`}</span>
+            ${auto ? `<span class="rpu-loading-sub">Trying again automatically in <span class="rpu-count" data-tab="${tab}">${mmss(Math.ceil((st.retryAt - Date.now()) / 1000))}</span>${st.retries ? ` (attempt ${st.retries + 1})` : ""}. We'll keep trying until it loads.</span>` : `<span class="rpu-loading-sub">Please try again in a bit.</span>`}
+            ${err.detail ? `<span class="rpu-loading-sub">${esc(err.detail)}</span>` : ""}</span>
           <div class="rpu-error-actions">
             <button class="rpu-btn pri" data-act="retry" data-tab="${tab}">Try again now</button>
             <button class="rpu-btn" data-act="switch">Switch to Server ${other}</button>
@@ -1225,10 +1312,16 @@
       if (el) el.insertAdjacentHTML("beforeend", `<div class="rpu-skel-wrap">${skeletonHtml()}</div>`);
     }
 
+    // [bug/morethan3times] Retry until it loads. Was: stop after 3 automatic retries
+    // (st.retries >= 3) and only for "friendly" errors, leaving a dead "try again in a
+    // bit" card. Now every error keeps the loop going. The pace comes from the servers'
+    // own cooldowns (BACKOFF_MS, up to 5 min, or what the server asked for), so this
+    // never hammers them. Closing the panel or leaving the profile stops the loop
+    // (closePanel/destroy clear retryTimer).
     function scheduleRetry(tab, err) {
       const st = state[tab];
       clearTimeout(st.retryTimer);
-      if (!err.friendly || st.retries >= 3) { st.retryAt = 0; return; }
+      if (destroyed) { st.retryAt = 0; return; }
       const wait = Math.max(5, err.retryIn || 10) * 1000;
       st.retryAt = Date.now() + wait;
       st.retryTimer = setTimeout(() => { st.retries++; retryStep(tab, false); }, wait);
@@ -1280,12 +1373,35 @@
 
     // Shows a tab. Data is fetched by ensureData() in pipeline order, never by clicking:
     // this only displays what is there (or the loading / error state for that step).
+    /* [bug/morethan3times] Remember each tab's place.
+       Before: opening a tab always reset it to page 1, sort "New", no time filter, an
+       empty search and both filters off. A user reading Posts page 2 who looked at
+       Comments came back to Posts page 1. Now the tab being left saves its view
+       (state[tab].view; the page number is already in state[tab].page) and the tab being
+       opened gets its own view back. The sort, time filter, search and filters are part of
+       the view because page 2 only means the same thing under the same sort and filters.
+       Changing the sort, a filter or the search inside a tab still starts that tab at
+       page 1, as before. The search text is saved as you type (see the input listener),
+       because closing the panel rebuilds the search box empty. */
+    function saveView(tab) {
+      if (tab !== "posts" && tab !== "comments") return;
+      Object.assign(state[tab].view, { sort: state.sort, time: state.time, flagOnly: state.flagOnly, nsfwOnly: state.nsfwOnly });
+    }
+
+    function restoreView(tab) {
+      const v = state[tab].view;
+      state.sort = v.sort; state.time = v.time; state.flagOnly = v.flagOnly; state.nsfwOnly = v.nsfwOnly;
+      getEl("rpu-item-search").value = v.q;
+      panelEl.querySelectorAll(".rpu-sort-btn").forEach((b) => b.classList.toggle("rpu-sort-active", b.dataset.sort === v.sort));
+      getEl("rpu-time-filter").style.display = v.sort === "top" ? "block" : "none";
+      getEl("rpu-time-select").value = v.time;
+    }
+
     function loadTab(tab) {
+      saveView(state.activeTab); // the tab we're leaving (also on reopening the panel)
       state.activeTab = tab;
       panelEl.querySelectorAll(".rpu-tab").forEach((btn) => btn.classList.toggle("rpu-tab-active", btn.dataset.tab === tab));
-      getEl("rpu-item-search").value = "";
-      state.flagOnly = false;
-      state.nsfwOnly = false;
+      if (tab === "posts" || tab === "comments") restoreView(tab);
       getEl("rpu-pagination").style.display = "none";
       clearContent();
       if (tab === "insights") {
@@ -1293,8 +1409,15 @@
         return;
       }
       const st = state[tab];
-      if (st.loaded) { st.page = 0; renderItems(); return; }
-      if (st.error) { hideLoading(); renderStepError(tab, st.error); return; }
+      if (st.loaded) { renderItems(); return; } // [bug/morethan3times] keeps st.page (was: st.page = 0)
+      if (st.error) {
+        hideLoading();
+        // [bug/morethan3times] Reopening the panel after it was closed mid-retry: the
+        // timer was cleared on close, so start the loop again instead of leaving a dead card.
+        if (st.retryAt <= Date.now()) scheduleRetry(tab, st.error);
+        renderStepError(tab, st.error);
+        return;
+      }
       showStepLoading(tab);
       ensureData(tab); // no-op if already running
     }
@@ -1339,14 +1462,8 @@
           getEl("rpu-sort-bar").style.display = tab === "insights" ? "none" : "flex";
           // Comments are always chronological — the sort buttons are meaningless there
           panelEl.querySelector(".rpu-sort-options").style.display = tab === "comments" ? "none" : "flex";
-          if (tab !== "insights") {
-            // Reset sort to new when switching tabs
-            state.sort = "new";
-            state.time = "all";
-            panelEl.querySelectorAll(".rpu-sort-btn").forEach(b => b.classList.remove("rpu-sort-active"));
-            panelEl.querySelector('[data-sort="new"]').classList.add("rpu-sort-active");
-            getEl("rpu-time-filter").style.display = "none";
-          }
+          // [bug/morethan3times] Was: reset the sort to "New" here on every switch.
+          // loadTab() now saves the old tab's view and restores the new tab's.
           loadTab(tab);
         });
       });
@@ -1391,8 +1508,10 @@
       });
 
       // Search within loaded posts/comments
-      getEl("rpu-item-search").addEventListener("input", () => {
-        state[state.activeTab].page = 0;
+      getEl("rpu-item-search").addEventListener("input", (e) => {
+        const st = state[state.activeTab];
+        if (st.view) st.view.q = e.target.value; // [bug/morethan3times] remembered per tab
+        st.page = 0;
         renderItems();
       });
 
@@ -1409,7 +1528,14 @@
       // elements are re-rendered as the state changes).
       panelEl.addEventListener("click", (e) => {
         const srv = e.target.closest("[data-server]");
-        if (srv) { net.preferred = Number(srv.dataset.server); refreshChrome(); return; }
+        if (srv) {
+          net.preferred = Number(srv.dataset.server);
+          // [bug/morethan3times] Picking a server while a step is stuck now actually tries
+          // it. Before, it only moved the highlight and the error card sat there.
+          const stuck = [["posts", state.posts], ["comments", state.comments]].find(([, st]) => st.error);
+          if (stuck) retryStep(stuck[0], true);
+          refreshChrome(); return;
+        }
         const act = e.target.closest("[data-act]");
         if (act) {
           const stuck = [["posts", state.posts], ["comments", state.comments]].find(([, st]) => st.error);
@@ -1488,27 +1614,50 @@
     if (isProfileHidden()) { injected = true; inject(username); }
   }
 
-  const timer = setInterval(() => {
-    checks++;
-    tryInject();
-    if (checks >= 30) {
-      clearInterval(timer);
-      // Show fallback banner if extension never triggered
-      if (!window.__rpuInjected && getUsername()) {
-        injectFallbackBanner();
+  /* [bug/morethan3times] "First time I open Reddit it doesn't load anything."
+     Opening reddit.com and then clicking through to a profile is an in-app (SPA)
+     navigation, not a page load. Before this fix the poll loop below only ran on the
+     real page load: on the home page it found no username, gave up after 30 checks
+     (24 s), and every later navigation got exactly ONE check, 1.2 s after the URL
+     changed. If Reddit hadn't rendered "likes to keep their posts hidden" by then,
+     the Reveal box never appeared until the user refreshed (a refresh polls 30 times,
+     which is why refreshing "fixed" it).
+     Now every navigation restarts the full loop: up to 30 checks, 800 ms apart. */
+  let timer = null;
+  function startPolling() {
+    clearInterval(timer);
+    checks = 0;
+    timer = setInterval(() => {
+      checks++;
+      tryInject();
+      if (checks >= 30) {
+        clearInterval(timer);
+        // Show fallback banner if extension never triggered
+        if (!window.__rpuInjected && getUsername()) {
+          injectFallbackBanner();
+        }
       }
-    }
-    if (injected) clearInterval(timer);
-  }, 800);
+      if (injected) clearInterval(timer);
+    }, 800);
+  }
+  startPolling();
 
   let lastPath = location.pathname;
   new MutationObserver(() => {
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
       injected = false;
-      checks = 0;
       window.__rpuInjected = false;
-      setTimeout(tryInject, 1200);
+      // [bug/morethan3times] Remove the previous profile's box, panel, notice and
+      // fallback banner if Reddit kept them in the page. inject() refuses to run while
+      // a #rpu-trigger-wrap exists, so a leftover box from the last profile would
+      // silently block the new one. Stop its retry timers too.
+      if (liveInstance) { liveInstance.destroy(); liveInstance = null; }
+      ["rpu-trigger-wrap", "rpu-panel", "rpu-disclaimer", "rpu-fallback"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.remove();
+      });
+      startPolling(); // was: setTimeout(tryInject, 1200), a single check
     }
   }).observe(document.body, { childList: true, subtree: true });
 })();
