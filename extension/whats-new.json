@@ -93,11 +93,6 @@
     "title": "What's new",
     "items": [
       {
-        "icon": "🎄",
-        "title": "Festive icon",
-        "desc": "A Santa hat for the holidays"
-      },
-      {
         "icon": "🐛",
         "title": "Bug fixes",
         "desc": "Small fixes and stability improvements"
