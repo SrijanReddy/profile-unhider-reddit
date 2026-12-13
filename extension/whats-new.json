@@ -88,5 +88,25 @@
         "desc": "Cleaner look, same buttons"
       }
     ]
+  },
+  "4.1.1": {
+    "title": "What's new",
+    "items": [
+      {
+        "icon": "🎄",
+        "title": "Festive icon",
+        "desc": "A Santa hat for the holidays"
+      },
+      {
+        "icon": "🐛",
+        "title": "Bug fixes",
+        "desc": "Small fixes and stability improvements"
+      },
+      {
+        "icon": "🎁",
+        "title": "Happy holidays",
+        "desc": "Thanks for using Profile Unhider. Happy holidays!"
+      }
+    ]
   }
 }
