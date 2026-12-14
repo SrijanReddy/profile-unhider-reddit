@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Profile Unhider — See the Reddit activity a profile hides</title>
+  <title>Profile Unhider | See the Reddit activity a profile hides</title>
   <meta name="description" content="Profile Unhider is a free Chrome extension that surfaces publicly indexed posts and comments for Reddit users who have hidden their profiles. No login, no tracking.">
   <link rel="canonical" href="https://profile-unhider.vercel.app/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Profile Unhider">
-  <meta property="og:title" content="Profile Unhider — See the Reddit activity a profile hides">
+  <meta property="og:title" content="Profile Unhider | See the Reddit activity a profile hides">
   <meta property="og:description" content="A free browser extension that surfaces publicly indexed posts and comments for Reddit users who have hidden their profiles. No login, no tracking.">
   <meta property="og:url" content="https://profile-unhider.vercel.app/">
   <meta property="og:image" content="https://profile-unhider.vercel.app/og-image%20preview.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Profile Unhider — See the Reddit activity a profile hides">
+  <meta name="twitter:title" content="Profile Unhider | See the Reddit activity a profile hides">
   <meta name="twitter:description" content="A free browser extension that surfaces publicly indexed posts and comments for Reddit users who have hidden their profiles. No login, no tracking.">
   <meta name="twitter:image" content="https://profile-unhider.vercel.app/og-image%20preview.png">
   <script type="application/ld+json">
@@ -39,7 +39,7 @@
       {
         "@type": "Question",
         "name": "Does this show private content?",
-        "acceptedAnswer": { "@type": "Answer", "text": "No. It only surfaces what Reddit has already indexed in its public search. If Reddit's own search can find it, the extension can show it — private, deleted, or non-public content that still appears in search results." }
+        "acceptedAnswer": { "@type": "Answer", "text": "No. It only surfaces what Reddit has already indexed in its public search. If Reddit's own search can find it, the extension can show it, private, deleted, or non-public content that still appears in search results." }
       },
       {
         "@type": "Question",
@@ -54,12 +54,12 @@
       {
         "@type": "Question",
         "name": "When does the extension activate?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Only on profiles set to hidden — on normal public profiles it stays completely invisible and does nothing. It currently supports new Reddit (reddit.com)." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Only on profiles set to hidden, on normal public profiles it stays completely invisible and does nothing. It currently supports new Reddit (reddit.com)." }
       },
       {
         "@type": "Question",
         "name": "Is this against Reddit's rules?",
-        "acceptedAnswer": { "@type": "Answer", "text": "The extension uses Reddit's public search API in a read-only, non-commercial way. It doesn't scrape, store, or redistribute data — everything shown is already public and visible to the browser." }
+        "acceptedAnswer": { "@type": "Answer", "text": "The extension uses Reddit's public search API in a read-only, non-commercial way. It doesn't scrape, store, or redistribute data, everything shown is already public and visible to the browser." }
       }
     ]
   }
@@ -93,6 +93,7 @@
       <div class="nav-cta">
         <button class="btn btn-ghost" id="support-open" type="button">Support</button>
         <a class="btn" href="https://chromewebstore.google.com/detail/profile-unhider/kgfaggmcfklfakaaoijpeldikdokgfmp">Add to Chrome</a>
+        <a class="btn btn-ghost" href="https://addons.mozilla.org/firefox/addon/profile-unhider/">Add to Firefox</a>
       </div>
     </div>
   </nav>
@@ -100,11 +101,12 @@
   <header class="hero">
     <div class="wrap hero-grid">
       <div>
-        <p class="kicker">Chrome extension · Free</p>
+        <p class="kicker">Chrome and Firefox extension · Free</p>
         <h1>See the Reddit activity a profile hides.</h1>
-        <p class="lede">Profile Unhider brings publicly indexed posts and comments back into view — right on the Reddit profile you're already looking at. No login, no setup, no tracking.</p>
+        <p class="lede">Profile Unhider brings publicly indexed posts and comments back into view, right on the Reddit profile you're already looking at. No login, no setup, no tracking.</p>
         <div class="hero-ctas">
           <a class="btn" href="https://chromewebstore.google.com/detail/profile-unhider/kgfaggmcfklfakaaoijpeldikdokgfmp">Add to Chrome</a>
+          <a class="btn btn-ghost" href="https://addons.mozilla.org/firefox/addon/profile-unhider/">Add to Firefox</a>
           <a class="btn btn-ghost" href="#how-it-works">See how it works</a>
         </div>
       </div>
@@ -129,7 +131,7 @@
               <div class="censor-bar"></div>
               <span class="demo-reveal-btn">Reveal activity</span>
             </div>
-            <p class="demo-hidden-note">This profile is hidden — click Reveal to surface its public activity.</p>
+            <p class="demo-hidden-note">This profile is hidden, click Reveal to surface its public activity.</p>
           </div>
           <div class="demo-state demo-revealed">
             <div class="demo-profile">
@@ -194,7 +196,7 @@
         <div class="step">
           <p class="step-num">03</p>
           <h3>See the activity</h3>
-          <p>Click it to browse publicly indexed posts and comments — paginate, filter, and click through to any thread.</p>
+          <p>Click it to browse publicly indexed posts and comments, paginate, filter, and click through to any thread.</p>
         </div>
       </div>
     </div>
@@ -222,8 +224,8 @@
         </div>
         <ul>
           <li>Works on old Reddit too</li>
-          <li>Activity heatmap — 26 weeks at a glance in Insights</li>
-          <li>More reliable loading — switches servers automatically if one is slow or down</li>
+          <li>Activity heatmap, 26 weeks at a glance in Insights</li>
+          <li>More reliable loading, switches servers automatically if one is slow or down</li>
           <li>Fresh new popup, same buttons</li>
         </ul>
       </div>
@@ -242,7 +244,7 @@
       <div class="version">
         <div class="version-head"><span class="version-tag">v3.2</span></div>
         <ul>
-          <li>Hover card badges — see at a glance whether a profile is hidden or public when you click a username anywhere on Reddit</li>
+          <li>Hover card badges, see at a glance whether a profile is hidden or public when you click a username anywhere on Reddit</li>
           <li>Click the badge to open and unhide that profile</li>
         </ul>
       </div>
@@ -250,8 +252,8 @@
       <div class="version">
         <div class="version-head"><span class="version-tag">v3.0</span></div>
         <ul>
-          <li>Sort bar — sort posts and comments by New, Hot, Top, or Relevance</li>
-          <li>Time filter — when sorting by Top, filter by Today, This week, This month, This year, or All time</li>
+          <li>Sort bar, sort posts and comments by New, Hot, Top, or Relevance</li>
+          <li>Time filter, when sorting by Top, filter by Today, This week, This month, This year, or All time</li>
           <li>Popup revamp with a cleaner layout</li>
           <li>Reset stats from the popup</li>
           <li>Onboarding welcome page for new users</li>
@@ -269,7 +271,7 @@
 
       <details class="faq-item" open>
         <summary>Does this show private content?</summary>
-        <div class="answer">No. It only surfaces what Reddit has already indexed in its public search. If Reddit's own search can find it, the extension can show it — private, deleted, or non-public content that still appears in search results.</div>
+        <div class="answer">No. It only surfaces what Reddit has already indexed in its public search. If Reddit's own search can find it, the extension can show it, private, deleted, or non-public content that still appears in search results.</div>
       </details>
 
       <details class="faq-item">
@@ -284,12 +286,12 @@
 
       <details class="faq-item">
         <summary>When does the extension activate?</summary>
-        <div class="answer">Only on profiles set to hidden — on normal public profiles it stays completely invisible and does nothing. It currently supports new Reddit (reddit.com).</div>
+        <div class="answer">Only on profiles set to hidden, on normal public profiles it stays completely invisible and does nothing. It currently supports new Reddit (reddit.com).</div>
       </details>
 
       <details class="faq-item">
         <summary>Is this against Reddit's rules?</summary>
-        <div class="answer">The extension uses Reddit's public search API in a read-only, non-commercial way. It doesn't scrape, store, or redistribute data — everything shown is already public and visible to the browser.</div>
+        <div class="answer">The extension uses Reddit's public search API in a read-only, non-commercial way. It doesn't scrape, store, or redistribute data, everything shown is already public and visible to the browser.</div>
       </details>
     </div>
   </section>
@@ -335,6 +337,16 @@
       <p class="lede">Profile Unhider is built by me and my friend in our free time, no company behind it, just two people trying to make this work. If something broke, tell us and we will try to fix it.</p>
       <form id="goodbye-form" novalidate>
         <div class="field">
+          <span class="field-label" id="goodbye-browser-label">Which browser were you using?</span>
+          <div class="chip-row" id="goodbye-browsers" role="group" aria-labelledby="goodbye-browser-label">
+            <button type="button" class="chip" data-browser="Chrome">Chrome</button>
+            <button type="button" class="chip" data-browser="Firefox">Firefox</button>
+            <button type="button" class="chip" data-browser="Edge">Edge</button>
+            <button type="button" class="chip" data-browser="Brave">Brave</button>
+            <button type="button" class="chip" data-browser="Other">Other</button>
+          </div>
+        </div>
+        <div class="field">
           <span class="field-label" id="goodbye-reason-label">Why did you remove it?</span>
           <div class="chip-row" id="goodbye-reasons" role="group" aria-labelledby="goodbye-reason-label">
             <button type="button" class="chip" data-reason="Didn't work">Didn't work</button>
@@ -346,8 +358,8 @@
           </div>
         </div>
         <div class="field">
-          <label for="goodbye-message">What's happening? <span class="optional" id="goodbye-message-optional">(optional)</span></label>
-          <textarea id="goodbye-message" name="message" placeholder="e.g. The panel showed nothing on profiles I checked…"></textarea>
+          <label for="goodbye-message">What's happening?</label>
+          <textarea id="goodbye-message" name="message" required minlength="10" placeholder="e.g. The panel showed nothing on profiles I checked…"></textarea>
         </div>
         <div class="field">
           <label for="goodbye-email">Email <span class="optional">(optional, only if you want a reply)</span></label>
@@ -355,7 +367,8 @@
         </div>
         <input type="text" name="_honey" id="goodbye-honey" style="display:none" tabindex="-1" autocomplete="off">
         <p class="form-error" id="goodbye-error" role="alert"></p>
-        <button class="btn btn-modal-submit" type="submit" id="goodbye-submit">Send feedback</button>
+        <button class="btn btn-modal-submit" type="submit" id="goodbye-submit" disabled>Send feedback</button>
+        <p class="form-hint" id="goodbye-hint">Pick a reason and tell us a bit more to send.</p>
         <a class="btn btn-reinstall" id="goodbye-reinstall" href="https://chromewebstore.google.com/detail/profile-unhider/kgfaggmcfklfakaaoijpeldikdokgfmp">Reinstall Profile Unhider</a>
       </form>
     </div>
