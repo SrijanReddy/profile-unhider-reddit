@@ -1,0 +1,14 @@
+# Lint (https://lint.to) config for Profile Unhider.
+# oxlint checks the extension's plain JavaScript; ops/ is TypeScript checked by tsc.
+linters:
+  enabled: [oxlint]
+  disabled: [eslint, prettier, biome, stylelint, ruff]
+
+ignore:
+  - "**/node_modules/**"
+  - "ops/**"
+  - "website/**"
+
+hooks:
+  timeout: 60
+  skip_env: LINT_SKIP

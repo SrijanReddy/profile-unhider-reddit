@@ -1,0 +1,80 @@
+# Profile Unhider agents (see ops/README.md)
+#
+# - Every day: triage only. Sorts the Trello intake list and prints a digest. No code changes.
+# - By hand (Actions tab -> Run workflow): fix one card or all bugs. Opens draft PRs only.
+#
+# Secrets to add in repo settings: ANTHROPIC_API_KEY, TRELLO_KEY, TRELLO_TOKEN, AGENT_GITHUB_TOKEN
+# (a fine-grained token: Contents + Pull requests read/write, Issues read).
+# Variables: TEST_PROFILES (test accounts you own, comma-separated).
+name: agents
+
+on:
+  schedule:
+    - cron: "17 13 * * *"   # daily, 07:17 Chicago time during standard time
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "triage, or fix"
+        default: triage
+        type: choice
+        options: [triage, fix]
+      card:
+        description: "Trello card number to fix (leave empty with mode=fix to fix every bug)"
+        required: false
+      dry_run:
+        description: "Dry run: nothing pushed or commented"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read   # pushes use AGENT_GITHUB_TOKEN, scoped to bug/* branches by the orchestrator
+
+concurrency:
+  group: agents
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      TRELLO_KEY: ${{ secrets.TRELLO_KEY }}
+      TRELLO_TOKEN: ${{ secrets.TRELLO_TOKEN }}
+      TRELLO_BOARD: 4XwPXX6C
+      TEST_PROFILES: ${{ vars.TEST_PROFILES }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        working-directory: ops
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Git identity for agent commits
+        run: |
+          git config user.name "profile-unhider-agent"
+          git config user.email "agent@users.noreply.github.com"
+      - name: Run
+        working-directory: ops
+        # Inputs go through env, never straight into the script, so a card value
+        # can't inject shell.
+        env:
+          MODE: ${{ github.event.inputs.mode || 'triage' }}
+          CARD: ${{ github.event.inputs.card }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          ARGS=("$MODE")
+          if [ "$MODE" = "fix" ]; then
+            if [[ "$CARD" =~ ^[0-9]+$ ]]; then ARGS+=(--card "$CARD"); else ARGS+=(--all); fi
+          fi
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
+          # Extensions need a display: run Chromium under a virtual one.
+          xvfb-run -a npx tsx src/orchestrate.ts "${ARGS[@]}"

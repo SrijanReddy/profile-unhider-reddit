@@ -1,0 +1,25 @@
+{
+  "name": "profile-unhider-ops",
+  "private": true,
+  "type": "module",
+  "description": "Agent orchestration for Profile Unhider: Trello intake, triage, one draft PR per bug.",
+  "scripts": {
+    "triage": "tsx src/orchestrate.ts triage",
+    "fix": "tsx src/orchestrate.ts fix",
+    "mcp": "tsx src/unhider-mcp.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "playwright": "^1.48.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "lint": "1.2.2",
+    "oxlint": "1.97.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
