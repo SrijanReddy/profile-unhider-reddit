@@ -613,6 +613,7 @@ footer { padding: 44px 0 56px; }
   margin: -8px 0 14px;
 }
 .modal .form-error.show { display: block; }
+.modal .form-hint { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; text-align: center; }
 .btn-modal-submit { width: 100%; padding: 13px; font-size: 15px; justify-content: center; }
 .btn-modal-submit:disabled { opacity: 0.6; cursor: default; }
 .modal-close {
