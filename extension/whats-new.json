@@ -59,7 +59,7 @@
       }
     ]
   },
-  "3.5.0": {
+  "4.1.0": {
     "title": "What's new",
     "items": [
       {
@@ -86,6 +86,21 @@
         "icon": "🎨",
         "title": "Fresh new popup",
         "desc": "Cleaner look, same buttons"
+      }
+    ]
+  },
+  "4.1.1": {
+    "title": "What's new",
+    "items": [
+      {
+        "icon": "🐛",
+        "title": "Bug fixes",
+        "desc": "Small fixes and stability improvements"
+      },
+      {
+        "icon": "🎁",
+        "title": "Happy holidays",
+        "desc": "Thanks for using Profile Unhider. Happy holidays!"
       }
     ]
   }
