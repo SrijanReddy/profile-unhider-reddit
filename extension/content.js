@@ -438,6 +438,55 @@
     s.state = "busy";
   }
 
+  /* ── [Firefox] archiveFetch: how a request reaches the archives ──
+     Firefox checks a content script's cross-site fetch() against reddit.com's Content
+     Security Policy, which doesn't allow the archives, so every request to BOTH
+     servers was blocked and the panel said both were down. In Firefox the request is
+     now made by the background script (see background.js) and the answer handed back
+     here as a small Response-like object: ok, status, headers.get(), json().
+     Chrome is unaffected by the page's policy and keeps calling fetch() directly. */
+  const USE_BACKGROUND_FETCH = /\bFirefox\//.test(navigator.userAgent);
+
+  // Set when the background script reports that Firefox hasn't granted access to the
+  // archive sites; the panel then shows how to allow it (see describeFetchError).
+  let archivePermissionMissing = false;
+
+  async function archiveFetch(url, signal) {
+    if (!USE_BACKGROUND_FETCH) return fetch(url, { headers: { Accept: "application/json" }, signal });
+    const reply = await new Promise((resolve, reject) => {
+      const abort = () => { const e = new Error("aborted"); e.name = "AbortError"; reject(e); };
+      if (signal.aborted) return abort();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        chrome.runtime.sendMessage({ type: "rpu-archive-fetch", url, timeoutMs: REQUEST_TIMEOUT_MS }, (r) => {
+          const err = chrome.runtime.lastError;
+          if (err) reject(new Error(err.message)); else resolve(r);
+        });
+      } catch (e) { reject(e); } // orphaned script after an extension reload (GitHub #47)
+    });
+    if (!reply || reply.error) {
+      const e = new Error(reply ? reply.error : "no reply from the extension");
+      if (reply && reply.error === "timeout") e.name = "AbortError";
+      if (reply && reply.error === "permission") { e.name = "PermissionError"; archivePermissionMissing = true; }
+      throw e;
+    }
+    archivePermissionMissing = false;
+    const headers = reply.headers || {};
+    return {
+      ok: reply.ok,
+      status: reply.status,
+      headers: { get: (n) => (Object.prototype.hasOwnProperty.call(headers, n.toLowerCase()) ? headers[n.toLowerCase()] : null) },
+      json: async () => JSON.parse(reply.text),
+    };
+  }
+
+  // The reason shown under a failed attempt.
+  function describeFetchError(e) {
+    if (e.name === "AbortError") return "no answer in 12 s";
+    if (e.name === "PermissionError") return "Firefox hasn't allowed access to the archive sites. Click the Profile Unhider icon in the toolbar and press \"Allow access\".";
+    return "network error";
+  }
+
   async function requestFromServers(kind, u, limit, before) {
     const order = [...net.servers];
     if (net.preferred) order.sort((a, b) => (a.n === net.preferred ? -1 : 0) - (b.n === net.preferred ? -1 : 0));
@@ -448,7 +497,7 @@
       const t0 = Date.now(), ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
       try {
-        const res = await fetch(s.url(kind, u, limit, before), { headers: { Accept: "application/json" }, signal: ctl.signal });
+        const res = await archiveFetch(s.url(kind, u, limit, before), ctl.signal); // [Firefox] was: fetch(...)
         // [bug/morethan3times] Read the body for errors too, then decide from status + body.
         // Was: any non-200 was just "busy", and the body (e.g. a 404's message) was ignored.
         const verdict = classify(res, await readBody(res));
@@ -470,7 +519,7 @@
         return got;
       } catch (e) {
         // Network error, or our 12 s timeout aborted the request: always worth retrying.
-        failed = true; detail = `Server ${s.n}: ${e.name === "AbortError" ? "no answer in 12 s" : "network error"}`;
+        failed = true; detail = `Server ${s.n}: ${describeFetchError(e)}`; // [Firefox] adds the permission case
         markFailure(s, null); netNotify();
       } finally {
         clearTimeout(timer);
