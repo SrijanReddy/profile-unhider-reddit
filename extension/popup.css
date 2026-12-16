@@ -192,3 +192,20 @@ html[data-theme="light"] .wn-item { background: #fafafa; border-color: #e4e4e7; 
 html[data-theme="light"] .wn-item-text strong { color: #18181b; }
 html[data-theme="light"] .wn-item-text span { color: #52525b; }
 html[data-theme="light"] .wn-cta { color: #ffffff; }
+
+/* [Firefox] "Allow access to the archives" prompt (see popup.html / popup.js) */
+.perm-box {
+  margin: 12px 16px 0; padding: 12px; border-radius: 12px;
+  border: 1px solid rgba(255,69,0,0.45); background: rgba(255,69,0,0.08);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.perm-box[hidden] { display: none; }
+.perm-box strong { font-size: 12px; color: #fafafa; }
+.perm-box span { font-size: 11px; line-height: 1.4; color: #a1a1aa; }
+.perm-btn {
+  align-self: flex-start; margin-top: 2px; padding: 6px 14px; border-radius: 16px;
+  border: 0; background: var(--rpu-accent); color: #fff; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.perm-btn:hover { filter: brightness(1.1); }
+html[data-theme="light"] .perm-box strong { color: #18181b; }
+html[data-theme="light"] .perm-box span { color: #71717a; }

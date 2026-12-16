@@ -217,4 +217,33 @@
     statusTitle.textContent = title;
     statusSub.textContent = sub;
   }
+
+  /* ── [Firefox] Access to the archive sites ──
+     Firefox treats Manifest V3 host permissions as optional: they can be off after an
+     update or switched off by the user, and then the background script can't reach the
+     archives (see background.js). The manifest for Firefox lists the archives in
+     host_permissions; this box appears only when they aren't granted, and the button
+     asks Firefox for them. permissions.request() has to run from a click, which is why
+     this lives in the popup rather than the Reddit page. Chrome's manifest doesn't list
+     the archives (Chrome fetches them from the page), so Chrome never shows the box. */
+  const ARCHIVE_ORIGINS = ["https://arctic-shift.photon-reddit.com/*", "https://api.pullpush.io/*"];
+  const permBox = document.getElementById("perm-box");
+  const permBtn = document.getElementById("perm-btn");
+  const wantsArchiveHosts = (chrome.runtime.getManifest().host_permissions || []).some((h) => ARCHIVE_ORIGINS.indexOf(h) !== -1);
+
+  function checkArchiveAccess() {
+    if (!permBox || !wantsArchiveHosts || !chrome.permissions) return;
+    chrome.permissions.contains({ origins: ARCHIVE_ORIGINS }, (granted) => { permBox.hidden = !!granted; });
+  }
+
+  if (permBtn) {
+    permBtn.addEventListener("click", () => {
+      chrome.permissions.request({ origins: ARCHIVE_ORIGINS }, (granted) => {
+        if (!granted) return;
+        permBox.hidden = true;
+        setStatus("active", "", "Access allowed", "Reload the Reddit tab to load posts");
+      });
+    });
+  }
+  checkArchiveAccess();
 })();

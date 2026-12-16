@@ -46,6 +46,14 @@
     </div>
   </div>
 
+  <!-- [Firefox] Shown only when Firefox hasn't granted access to the two archive
+       sites the panel reads from (see popup.js). Hidden in Chrome. -->
+  <div class="perm-box" id="perm-box" hidden>
+    <strong>Allow access to the archives</strong>
+    <span>Firefox needs your OK before Profile Unhider can load posts and comments from Arctic Shift and PullPush.</span>
+    <button class="perm-btn" id="perm-btn">Allow access</button>
+  </div>
+
   <div class="status-box" id="status-box">
     <div class="status-glow"></div>
     <div class="status-dot" id="status-dot"></div>
